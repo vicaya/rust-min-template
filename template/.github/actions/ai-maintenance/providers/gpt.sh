@@ -23,9 +23,10 @@ provider_install() {
 
 # provider_run KEY PROMPT_FILE FINAL_FILE MODEL OPTIONS_JSON EFFORT
 provider_run() {
-    local key=$1 prompt=$2 final=$3 model=$4 options=$5 effort=${6:-} stream rc agent_dir used
+    local key=$1 prompt=$2 final=$3 model=$4 options=$5 effort=${6:-} stream rc agent_dir used last_msg
     stream="$AI_ATTEMPT_DIR/pi.jsonl"
     agent_dir="$AI_ATTEMPT_DIR/pi-agent"
+    last_msg="$AI_ATTEMPT_DIR/last-assistant.json"
     (umask 077 && mkdir -p "$agent_dir")
     # Pass base_url through an owner-only models.json, reading options on
     # stdin so gateway credentials never appear in process arguments.
@@ -53,9 +54,9 @@ provider_run() {
         exec "$(gpt_dir)/node_modules/.bin/pi" "${args[@]}" <"$prompt"
     ) |
         tee "$stream" |
-        jq --unbuffered -Rr 'fromjson? |
-            if .type == "message_end" and .message.role == "assistant" then
-                (.message.content[]?
+        jq --unbuffered -Rr 'fromjson? | objects |
+            if .type == "message_end" and (.message | type) == "object" and .message.role == "assistant" then
+                (.message.content[]? | objects
                     | if .type == "text" then .text
                       elif .type == "toolCall" then "→ \(.name)"
                       else empty end),
@@ -67,33 +68,38 @@ provider_run() {
             else empty end'
     rc=${PIPESTATUS[0]}
     rm -f "$agent_dir/models.json"
-    jq -Rrs '
-        [split("\n")[] | fromjson? | select(.type == "message_end" and .message.role == "assistant")]
-        | last // empty
-        | [.message.content[]? | select(.type == "text") | .text] | join("\n")
-    ' "$stream" >"$final" || true
+    # Read pi.jsonl incrementally: keep only the last assistant message_end
+    # record in memory and derive final text, stopReason and effort from it.
+    (umask 077 && jq -nRc '
+        reduce inputs as $line (null;
+            (try ($line | fromjson) catch null) as $e
+            | if ($e | type) == "object" and $e.type == "message_end"
+                 and ($e.message | type) == "object" and $e.message.role == "assistant" then
+                $e.message
+              else . end)
+    ' "$stream" >"$last_msg") || rm -f "$last_msg"
+    if [ -s "$last_msg" ]; then
+        jq -r 'objects | [.content[]? | objects | select(.type == "text") | .text] | join("\n")' "$last_msg" >"$final" || true
+    else
+        : >"$final"
+    fi
     # Pi --mode json exits 0 on API/provider errors and signals failure
     # through stopReason on the final assistant message.
-    if [ "$rc" -eq 0 ] && ! jq -Rse '
-        [split("\n")[] | fromjson? | select(.type == "message_end" and .message.role == "assistant")]
-        | (length > 0) and (last | (.message.stopReason // "") == "stop")
-    ' "$stream" >/dev/null; then
+    if [ "$rc" -eq 0 ] && { [ ! -s "$last_msg" ] || ! jq -e 'type == "object" and (.stopReason // "") == "stop"' "$last_msg" >/dev/null; }; then
         rc=1
     fi
-    jq -Rr 'fromjson? |
-        if .type == "message_end" and .message.role == "assistant" and (.message.errorMessage // "") != "" then
+    jq -Rr 'fromjson? | objects |
+        if .type == "message_end" and (.message | type) == "object" and .message.role == "assistant" and (.message.errorMessage // "") != "" then
             .message.errorMessage
         elif .type == "auto_retry_end" and .success == false and (.finalError // "") != "" then
             .finalError
         else empty end' "$stream" >"$AI_ATTEMPT_DIR/error.txt" || true
-    if [ -n "$effort" ]; then
-        used=$(jq -Rrs '
-            [split("\n")[] | fromjson? | select(.type == "message_end" and .message.role == "assistant")]
-            | last | (.message.providerThinkingLevel // .message.thinkingLevel // "")
-        ' "$stream" 2>/dev/null || true)
+    if [ -n "$effort" ] && [ -s "$last_msg" ]; then
+        used=$(jq -r 'objects | (.providerThinkingLevel // .thinkingLevel // "")' "$last_msg" 2>/dev/null || true)
         if [ -n "$used" ] && [ "$used" != "$effort" ] && ai_is_effort "$used"; then
             ai_report_effort "$used"
         fi
     fi
+    rm -f "$last_msg"
     return "$rc"
 }

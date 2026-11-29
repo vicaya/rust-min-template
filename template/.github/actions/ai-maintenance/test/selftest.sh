@@ -1140,8 +1140,21 @@ if [ "${OPENAI_API_KEY:-}" = sk-pi-exhausted ]; then
     printf '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"OpenAI API error (429): credit_balance_exhausted"}}\n'
     exit 0
 fi
+if [ "${OPENAI_API_KEY:-}" = sk-pi-empty ]; then
+    printf 'non-json startup banner\n123\n[]\nnull\n'
+    exit 0
+fi
 used=$thinking
 [ "$thinking" = max ] && used=xhigh
+if [ "${OPENAI_API_KEY:-}" = sk-pi-multiturn ]; then
+    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"earlier turn"},{"type":"toolCall","name":"bash"}],"stopReason":"toolUse","thinkingLevel":"low"}}\n'
+    printf 'not json at all\n123\n[]\nnull\n"bare string"\n'
+    printf '{"type":"message_end","message":null}\n'
+    printf '{"type":"tool_execution_end","output":"%02048d"}\n' 0
+    printf '{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"tool result"}]}}\n'
+    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Final multi-turn"},{"type":"text","text":"done at %s"}],"stopReason":"stop","providerThinkingLevel":"%s"}}\n' "$used" "$used"
+    exit 0
+fi
 printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Pi done at %s"}],"stopReason":"stop","thinkingLevel":"%s"}}\n' "$used" "$used"
 EOF
 cat >"$pkgs/agy" <<'EOF'
@@ -1181,6 +1194,18 @@ check "gpt (pi): prompt goes on stdin, model uses openai provider, base_url goes
 run_case realgpt_default '[{"openai":["sk-argvpikey"]}]' AI_PROVIDERS_DIR="$real" PATH="$bin:$PATH"
 check "gpt (pi): without a model, --provider is omitted so Pi uses its default OpenAI model" bash -c \
     '[ "$1" = 0 ] && ! grep -qx -- "--provider" "$2/attempt-1/out/pi.args" && ! grep -qx -- "--model" "$2/attempt-1/out/pi.args"' _ "$rc" "$state"
+run_case realgpt_multiturn '[{"gpt":{"keys":["sk-pi-multiturn"],"model":"gpt-5.4 max"}}]' AI_PROVIDERS_DIR="$real" PATH="$bin:$PATH"
+check "gpt (pi): incremental transcript parser uses only the last assistant message across turns and ignores non-JSON lines" bash -c \
+    '[ "$1" = 0 ] &&
+     grep -q "Final multi-turn" "$2/result/summary.md" &&
+     grep -q "done at xhigh" "$2/result/summary.md" &&
+     ! grep -q "earlier turn" "$2/result/summary.md" &&
+     [ "$(jq -r .effort "$2/result/meta.json")" = xhigh ] &&
+     [ ! -e "$2/attempt-1/out/last-assistant.json" ]' _ "$rc" "$state"
+run_case realgpt_empty '[{"gpt":["sk-pi-empty"]}]' AI_PROVIDERS_DIR="$real" PATH="$bin:$PATH"
+eq "gpt (pi): exit-0 stream without an assistant stop message fails the attempt" "1 failed" "$rc $(output status)"
+check "gpt (pi): transcript processing never slurps pi.jsonl" bash -c \
+    '! grep -Eq "jq[[:space:]].*-[A-Za-z]*s|--slurp" "$1/gpt.sh"' _ "$real"
 run_case codex '[{"codex":{"keys":["sk-argvcodexkey"],"model":"m max"}}]' AI_PROVIDERS_DIR="$real" \
     PATH="$argv_bin:$bin:$PATH" ARGV_LOG="$tmp/argv-real.log" FAKE_DOCKER_ARGV_DIR="$tmp/codex-ctr"
 check "codex: max is passed as xhigh, and reported as used" bash -c \
