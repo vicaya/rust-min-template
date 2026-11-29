@@ -27,6 +27,12 @@ runs:
         cmp scripts/ci/docs-only.sh "$GITHUB_WORKSPACE/template/scripts/ci/docs-only.sh"
         grep -qx "Copyright $(date +%Y) Sky Computing LLC" LICENSE
         test -f .github/workflows/ci.yml
+        cmp .github/workflows/ai-maintenance.yml "$GITHUB_WORKSPACE/template/.github/workflows/ai-maintenance.yml"
+        while IFS= read -r rel; do
+          rel=${rel#./}
+          cmp ".github/actions/ai-maintenance/$rel" "$GITHUB_WORKSPACE/template/.github/actions/ai-maintenance/$rel"
+          cmp ".github/actions/ai-maintenance/$rel" "$GITHUB_WORKSPACE/.github/actions/ai-maintenance/$rel"
+        done < <(cd "$GITHUB_WORKSPACE/template/.github/actions/ai-maintenance" && find . -type f | sort)
         grep -q -- '--fail-under-lines 85' .cargo/config.toml
         test -f AGENTS.md
         for agent in coding-agent test-agent review-agent; do

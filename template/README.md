@@ -42,6 +42,13 @@ that publishes them checks that GitHub serves them as images from the
 rendered README (`scripts/ci/verify-badges-render.sh`), and a docs-only push
 to `main`, which publishes nothing, runs the same check.
 
+An optional nightly AI maintenance workflow
+(`.github/workflows/ai-maintenance.yml`, `.github/actions/ai-maintenance/`)
+runs a coding agent in per-attempt containers using an ordered key pool,
+opens pull requests from a separate keyless job, and follows up on trusted
+review feedback. See `.github/actions/ai-maintenance/README.md` for secrets
+and setup.
+
 ## License
 
 Copyright Sky Computing LLC. Licensed under the Functional Source License,

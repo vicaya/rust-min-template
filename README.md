@@ -50,6 +50,11 @@ placeholders, so use `cargo generate` instead.
   agents: `<agent-name>/<name-describing-the-task>`, e.g. `claude/...`.
 - Project-level Claude Code subagent definitions under `.claude/agents/`
   (`coding-agent`, `test-agent`, and `review-agent`).
+- Nightly AI maintenance workflow (`.github/workflows/ai-maintenance.yml`,
+  `.github/actions/ai-maintenance/`) with ordered key-pool fallback across
+  providers, per-attempt container isolation, separate keyless PR publishing,
+  and an automated review follow-up loop (see
+  `.github/actions/ai-maintenance/README.md` for setup).
 - Dependabot for GitHub Actions and Cargo.
 - `FSL-1.1-ALv2` license, copyright Sky Computing LLC. The copyright year is
   set to the year you generate the project.
@@ -72,8 +77,9 @@ cargo-generate's built-in `{{project-name}}` and `{{crate_name}}` also work.
 ```text
 AGENTS.md                # conventions for coding agents in this repository
 cargo-generate.toml      # points cargo-generate at template/
-.github/workflows/ci.yml # tests this template (not copied into projects)
-.github/actions/         # generates and verifies a project for that CI
+.github/workflows/       # template CI and nightly AI maintenance
+.github/actions/         # project-generation check and AI maintenance action
+scripts/ci/              # template-level CI checks (not copied into projects)
 template/                # the files that make up a generated project
 ```
 
