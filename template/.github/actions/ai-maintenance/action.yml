@@ -1,6 +1,6 @@
 name: AI maintenance (agent run)
 description: >-
-  Runs a coding-agent CLI (Claude Code, Codex, Antigravity, or another
+  Runs a coding-agent CLI (Claude Code, Pi, Codex, Antigravity, or another
   provider adapter) on a copy of the checkout with an API key chosen from
   an ordered key pool, falling back to the next key when one is exhausted,
   and uploads the agent's changes as a patch artifact. Each attempt runs in
@@ -60,12 +60,15 @@ inputs:
     default: ""
   node-version:
     description: Node.js for the npm-installed CLIs; empty to use the runner's.
-    default: "22"
+    default: "24"
   claude-code-version:
     description: "@anthropic-ai/claude-code version."
     default: 2.1.319
+  pi-version:
+    description: "@earendil-works/pi-coding-agent version (provider gpt)."
+    default: 1.7.0
   codex-version:
-    description: "@openai/codex version."
+    description: "@openai/codex version (provider codex)."
     default: 0.167.0
   github-token:
     description: Read access to pull requests, for max-open-prs.
@@ -112,9 +115,10 @@ runs:
   using: composite
   steps:
     - if: inputs.node-version != ''
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version: ${{ inputs.node-version }}
+        package-manager-cache: false
 
     - id: gate
       if: inputs.max-open-prs != '0'
@@ -143,18 +147,19 @@ runs:
         AI_STATE_DIR: ${{ runner.temp }}/ai-maintenance
         AI_EXTRA_PROTECTED_PATHS: ${{ inputs.extra-protected-paths }}
         CLAUDE_CODE_VERSION: ${{ inputs.claude-code-version }}
+        PI_VERSION: ${{ inputs.pi-version }}
         CODEX_VERSION: ${{ inputs.codex-version }}
       run: '"$GITHUB_ACTION_PATH/run.sh"'
 
     - if: steps.run.outputs.status == 'changed' || steps.run.outputs.status == 'unchanged'
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.result-artifact }}
         path: ${{ steps.run.outputs.result-dir }}
         retention-days: 7
 
     - if: always() && steps.run.outputs.logs-dir != ''
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.result-artifact }}-logs
         path: ${{ steps.run.outputs.logs-dir }}
