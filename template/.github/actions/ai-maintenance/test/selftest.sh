@@ -493,8 +493,8 @@ eq "route: round-robin rotates keys within a provider by the seed" "0:1:claude 0
     "$(ai_route "$p3" round-robin 7 | tr '\t' ':' | paste -sd' ')"
 ai_route "$p3" fastest 0 >/dev/null 2>&1
 eq "route: an unknown strategy is a configuration error" 2 $?
-eq "aliases: anthropic, openai, google, agy" "claude gpt gemini gemini provider2" \
-    "$(for p in anthropic openai google agy provider2; do ai_canonical_provider "$p"; done | paste -sd' ')"
+eq "aliases: anthropic, openai, pi, codex, google, agy" "claude gpt gpt codex gemini gemini provider2" \
+    "$(for p in anthropic openai pi codex google agy provider2; do ai_canonical_provider "$p"; done | paste -sd' ')"
 printf '%s' '["k1","k2"]' >"$tmp/scrub-keys.json"
 eq "scrub: every key is replaced" "x *** y *** z" "$(printf 'x k1 y k2 z' | ai_scrub "$tmp/scrub-keys.json")"
 # A multiline key of long and short lines, printed as text right before
@@ -669,8 +669,10 @@ eq "cut: ... also in a log over the limit, which keeps its whole lines" "start l
 
 printf 'Error: 429 Too Many Requests\n' >"$tmp/l1"
 printf 'test failed at line 4290\n' >"$tmp/l2"
+printf 'error code: credit_balance_exhausted\n' >"$tmp/l3"
 check "exhausted: 429 is exhaustion" ai_is_exhausted "$tmp/l1"
 check "exhausted: a number that merely contains 429 is not" bash -c ". '$action/lib.sh'; ! ai_is_exhausted '$tmp/l2'"
+check "exhausted: credit_balance_exhausted is exhaustion" ai_is_exhausted "$tmp/l3"
 
 # --- run.sh with fake providers, in the fake sandbox ------------------------------
 run_case fallback '[{"claude":["quota-1","ok-2"]},{"gpt":["ok-3"]}]'
@@ -971,7 +973,7 @@ done
 : >"$tmp/argv.log"
 # Each container gets a recorder of its own (FAKE_DOCKER_ARGV_DIR), so what
 # runs inside an attempt is logged too.
-argv_secrets='argvkey\|argvinstructionmarker\|argvoptionsecret\|argvgatewaysecret\|argvcodexkey\|argvclaudekey\|g-argvagykey\|agyinstructionmarker'
+argv_secrets='argvkey\|argvinstructionmarker\|argvoptionsecret\|argvgatewaysecret\|argvpikey\|piinstructionmarker\|argvcodexkey\|argvclaudekey\|g-argvagykey\|agyinstructionmarker'
 run_case argv '[{"claude":{"keys":["quota-argvkeyone"],"token":"tok-argvoptionsecret","base_url":"https://u:argvgatewaysecret@gw.invalid","model":"m high"}},{"gpt":["ok-argvkeytwo"]}]' \
     PATH="$argv_bin:$bin:$PATH" ARGV_LOG="$tmp/argv.log" FAKE_DOCKER_ARGV_DIR="$tmp/argv-ctr" \
     AI_INSTRUCTIONS="Keep the argvinstructionmarker out of every process argument"
@@ -1081,8 +1083,9 @@ eq "run: a models map value that is not a string is a configuration error" 2 "$r
 run_case laterbad '[{"claude":["ok-1"]},{"gpt":{"keys":["ok-2"],"model":"demo hig"}}]'
 eq "run: a bad model in a later pool entry stops the run before any attempt" "2 0" "$rc $(cat "$tmp/laterbad/docker.log" 2>/dev/null | grep -c '^run ')"
 
-# The real Codex and Antigravity adapters, with fake CLIs: the effort they
-# actually used is what the result reports.
+# The real Pi (gpt), Codex, Antigravity and Claude adapters, with fake CLIs:
+# the effort they actually used is what the result reports, keys and
+# prompts stay off process arguments, and API-credit exclusions fall back.
 # They are installed through their own provider_install, by a fake npm and
 # a fake download.
 real=$action/providers
@@ -1092,7 +1095,11 @@ cat >"$bin/npm" <<EOF
 #!/usr/bin/env bash
 prefix= spec=
 while [ \$# -gt 0 ]; do case "\$1" in --prefix) prefix=\$2; shift ;; -*) ;; install) ;; *) spec=\$1 ;; esac; shift; done
-name=\${spec%@*}; name=\${name##*/}; exe=\$name; [ "\$name" != claude-code ] || exe=claude
+name=\${spec%@*}; name=\${name##*/}; exe=\$name
+case "\$name" in
+    claude-code) exe=claude ;;
+    pi-coding-agent) exe=pi ;;
+esac
 mkdir -p "\$prefix/node_modules/.bin" && cp "$pkgs/\$name" "\$prefix/node_modules/.bin/\$exe"
 EOF
 cat >"$bin/curl" <<EOF
@@ -1106,7 +1113,36 @@ cat >"$pkgs/codex" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\0' "$0" "$@" >>"$ARGV_LOG"
 printf '%s\n' "$@" >"$AI_ATTEMPT_DIR/codex.args"
+if [ "${CODEX_API_KEY:-}" = sk-codex-credit-blocked ]; then
+    echo "Error: This organization cannot be used for Codex usage because it is enrolled in the monthly API Credits benefit with ChatGPT subscriptions." >&2
+    exit 1
+fi
 while [ $# -gt 0 ]; do [ "$1" = -o ] && printf 'Codex done\n' >"$2"; shift; done
+EOF
+cat >"$pkgs/pi-coding-agent" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\0' "$0" "$@" >>"$ARGV_LOG"
+printf '%s\n' "$@" >"$AI_ATTEMPT_DIR/pi.args"
+cat >"$AI_ATTEMPT_DIR/pi.stdin"
+agent_dir= thinking=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --agent-dir) agent_dir=$2; shift ;;
+        --thinking) thinking=$2; shift ;;
+    esac
+    shift
+done
+if [ -n "$agent_dir" ] && [ -f "$agent_dir/models.json" ]; then
+    cp "$agent_dir/models.json" "$AI_ATTEMPT_DIR/seen-models.json"
+fi
+if [ "${OPENAI_API_KEY:-}" = sk-pi-exhausted ]; then
+    # Pi --mode json exits 0 on API errors and reports stopReason="error".
+    printf '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"OpenAI API error (429): credit_balance_exhausted"}}\n'
+    exit 0
+fi
+used=$thinking
+[ "$thinking" = max ] && used=xhigh
+printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Pi done at %s"}],"stopReason":"stop","thinkingLevel":"%s"}}\n' "$used" "$used"
 EOF
 cat >"$pkgs/agy" <<'EOF'
 #!/usr/bin/env bash
@@ -1124,13 +1160,34 @@ printf '%s\0' "$0" "$@" >>"$ARGV_LOG"
 printf '%s\n' "$@" >"$AI_ATTEMPT_DIR/claude.args"
 [ -n "${ANTHROPIC_API_KEY:-}" ] && printf '{"type":"result","is_error":false,"result":"Claude done"}\n'
 EOF
-chmod +x "$pkgs/codex" "$pkgs/agy" "$pkgs/claude-code"
+chmod +x "$pkgs/codex" "$pkgs/pi-coding-agent" "$pkgs/agy" "$pkgs/claude-code"
 agy_sha=$(sha512sum "$pkgs/agy" | cut -d' ' -f1)
-run_case codex '[{"gpt":{"keys":["sk-argvcodexkey"],"model":"m max"}}]' AI_PROVIDERS_DIR="$real" \
+run_case realgpt '[{"gpt":{"keys":["sk-pi-exhausted","sk-argvpikey"],"model":"gpt-5.4 max","base_url":"https://u:argvgatewaysecret@gw.invalid/v1"}}]' \
+    AI_PROVIDERS_DIR="$real" AI_INSTRUCTIONS="Keep piinstructionmarker off argv" \
+    PATH="$argv_bin:$bin:$PATH" ARGV_LOG="$tmp/argv-real.log" FAKE_DOCKER_ARGV_DIR="$tmp/pi-ctr"
+check "gpt (pi): exit-0 stream error triggers credit_balance_exhausted fallback to second key" bash -c \
+    '[ "$1" = 0 ] && [ "$2" = "exhausted success" ] && grep -q "Pi done at xhigh" "$3/result/summary.md"' \
+    _ "$rc" "$(results)" "$state"
+check "gpt (pi): clamped thinking level is reported as used" bash -c \
+    '[ "$(jq -r .effort "$1/result/meta.json")" = xhigh ] &&
+     [ "$(jq -r "select(.result == \"success\") | [.effort, .effort_used] | join(\" \")" "$1/attempts.jsonl")" = "max xhigh" ]' _ "$state"
+check "gpt (pi): prompt goes on stdin, model uses openai provider, base_url goes via models.json and is removed" bash -c \
+    '! grep -q piinstructionmarker "$1/attempt-2/out/pi.args" &&
+     grep -q piinstructionmarker "$1/attempt-2/out/pi.stdin" &&
+     grep -qx -- "--provider" "$1/attempt-2/out/pi.args" && grep -qx "openai" "$1/attempt-2/out/pi.args" &&
+     grep -qx "gpt-5.4" "$1/attempt-2/out/pi.args" &&
+     [ "$(jq -r .providers.openai.baseUrl "$1/attempt-2/out/seen-models.json")" = "https://u:argvgatewaysecret@gw.invalid/v1" ] &&
+     [ ! -e "$1/attempt-2/out/pi-agent/models.json" ]' _ "$state"
+run_case realgpt_default '[{"openai":["sk-argvpikey"]}]' AI_PROVIDERS_DIR="$real" PATH="$bin:$PATH"
+check "gpt (pi): without a model, --provider is omitted so Pi uses its default OpenAI model" bash -c \
+    '[ "$1" = 0 ] && ! grep -qx -- "--provider" "$2/attempt-1/out/pi.args" && ! grep -qx -- "--model" "$2/attempt-1/out/pi.args"' _ "$rc" "$state"
+run_case codex '[{"codex":{"keys":["sk-argvcodexkey"],"model":"m max"}}]' AI_PROVIDERS_DIR="$real" \
     PATH="$argv_bin:$bin:$PATH" ARGV_LOG="$tmp/argv-real.log" FAKE_DOCKER_ARGV_DIR="$tmp/codex-ctr"
 check "codex: max is passed as xhigh, and reported as used" bash -c \
     'grep -qx "model_reasoning_effort=\"xhigh\"" "$1/attempt-1/out/codex.args" && [ "$(jq -r .effort "$1/result/meta.json")" = xhigh ] &&
      [ "$(jq -r "[.effort, .effort_used] | join(\" \")" "$1/attempts.jsonl")" = "max xhigh" ]' _ "$state"
+run_case codexcredit '[{"codex":["sk-codex-credit-blocked"]},{"gpt":["sk-argvpikey"]}]' AI_PROVIDERS_DIR="$real" PATH="$bin:$PATH"
+eq "codex: API-credit exclusion falls back to the next provider" "0 exhausted success gpt" "$rc $(results) $(output provider)"
 run_case agy '[{"gemini":{"keys":["g-argvagykey"],"model":"m max"}}]' AI_PROVIDERS_DIR="$real" GITHUB_STEP_SUMMARY="$tmp/agy-summary.md" \
     AGY_DOWNLOAD_URL=https://example.invalid/dl/agy AGY_SHA512="$agy_sha" AI_INSTRUCTIONS="Keep agyinstructionmarker off argv" \
     PATH="$argv_bin:$bin:$PATH" ARGV_LOG="$tmp/argv-real.log" FAKE_DOCKER_ARGV_DIR="$tmp/agy-ctr"
@@ -1145,12 +1202,12 @@ run_case realclaude '[{"claude":["sk-ant-argvclaudekey"]}]' AI_PROVIDERS_DIR="$r
 eq "claude: the real adapter completes with a fake CLI" "0 Claude done" "$rc $(head -n1 "$state/result/summary.md")"
 # The recorder inside each attempt saw that adapter's CLI start (a flag only
 # it is given), so the absence check below has something to look at.
-for pair in "codex --dangerously-bypass-approvals-and-sandbox" "agy --disable-slash-commands" "claude --verbose"; do
+for pair in "pi --no-extensions" "codex --dangerously-bypass-approvals-and-sandbox" "agy --disable-slash-commands" "claude --verbose"; do
     check "adapters: the recorder in the ${pair%% *} attempt saw its CLI start" bash -c \
         'grep -qlaF -- "$2" "$1"/*' _ "$tmp/${pair%% *}-ctr" "${pair#* }"
 done
 check "adapters: the CLIs get their keys in the environment, never in a command's arguments" bash -c \
-    '! grep -qa "$1" "$2" "$3"/* "$4"/* "$5"/*' _ "$argv_secrets" "$tmp/argv-real.log" "$tmp/codex-ctr" "$tmp/agy-ctr" "$tmp/claude-ctr"
+    '! grep -qa "$1" "$2" "$3"/* "$4"/* "$5"/* "$6"/*' _ "$argv_secrets" "$tmp/argv-real.log" "$tmp/pi-ctr" "$tmp/codex-ctr" "$tmp/agy-ctr" "$tmp/claude-ctr"
 run_case effortfile '[{"claude":["effort-1"]}]' AI_MODELS='{"claude":"m max"}'
 eq "run: the effort an adapter reports wins over the one requested" "low" "$(jq -r .effort "$state/result/meta.json")"
 run_case effortword '[{"claude":["effortword-1"]}]' AI_MODELS='{"claude":"m high"}' AI_PRIVATE_INSTRUCTIONS=true \

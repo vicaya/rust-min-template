@@ -26,7 +26,7 @@ AI_ROUTING_STRATEGIES="ordered round-robin"
 # Errors that mean "this key cannot serve the run right now": quota, rate
 # limit, billing, overload, or a bad or revoked key. Matched
 # case-insensitively against the attempt's log when the attempt fails.
-AI_EXHAUSTED_REGEX='rate[ _-]?limit|too many requests|(^|[^0-9])429([^0-9]|$)|quota|resource[ _]exhausted|credit balance|billing|overloaded|(^|[^0-9])529([^0-9]|$)|(^|[^0-9])401([^0-9]|$)|unauthori[sz]ed|authentication[ _]error|invalid[ _-]?(x-)?api[ _-]?key|incorrect api key|api key not valid|api_key_invalid|permission[ _]denied|usage limit'
+AI_EXHAUSTED_REGEX='rate[ _-]?limit|too many requests|(^|[^0-9])429([^0-9]|$)|quota|resource[ _]exhausted|credit[ _]balance|billing|overloaded|(^|[^0-9])529([^0-9]|$)|(^|[^0-9])401([^0-9]|$)|unauthori[sz]ed|authentication[ _]error|invalid[ _-]?(x-)?api[ _-]?key|incorrect api key|api key not valid|api_key_invalid|permission[ _]denied|usage limit'
 
 ai_log() { printf '[ai-maintenance] %s\n' "$*" >&2; }
 
@@ -153,7 +153,7 @@ ai_all_keys() { jq -c '[.[].keys[]] | unique' <<<"$1"; }
 ai_canonical_provider() {
     case "$1" in
         anthropic | claude-code) echo claude ;;
-        openai | codex | chatgpt) echo gpt ;;
+        openai | pi | chatgpt) echo gpt ;;
         google | antigravity | agy) echo gemini ;;
         *) echo "$1" ;;
     esac

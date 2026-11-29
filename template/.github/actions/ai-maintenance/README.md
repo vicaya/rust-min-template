@@ -9,7 +9,8 @@ falls through to the next one.
 | Provider name in the pool | Harness | Key |
 |---|---|---|
 | `claude` (alias `anthropic`) | [Claude Code](https://www.npmjs.com/package/@anthropic-ai/claude-code) `claude -p` | Anthropic API key |
-| `gpt` (aliases `openai`, `codex`) | [OpenAI Codex CLI](https://www.npmjs.com/package/@openai/codex) `codex exec` | OpenAI API key |
+| `gpt` (aliases `openai`, `pi`, `chatgpt`) | [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) `pi --mode json` | OpenAI API key (works with ChatGPT subscription API credits and purchased balances) |
+| `codex` | [OpenAI Codex CLI](https://www.npmjs.com/package/@openai/codex) `codex exec` | OpenAI API key (purchased API balance only; orgs enrolled in ChatGPT subscription API credits are blocked from Codex by OpenAI) |
 | `gemini` (aliases `google`, `antigravity`, `agy`) | [Antigravity CLI](https://antigravity.google/docs/cli/reference/) `agy -p` | Gemini API key |
 | anything else, e.g. `provider2` | `providers/provider2.sh`, which you write ([below](#adding-a-provider)) | its own |
 
@@ -229,8 +230,9 @@ with spending limits.
   options. `model` sets that entry's model and, optionally, its reasoning
   effort (`"claude-opus-5-5 high"`; see [Model and effort](#model-and-effort)).
   `base_url` points the
-  CLI at a gateway or compatible endpoint (`ANTHROPIC_BASE_URL`,
-  `OPENAI_BASE_URL` or `GOOGLE_GEMINI_BASE_URL`). Adapters receive any
+  CLI at a gateway or compatible endpoint (`ANTHROPIC_BASE_URL`, Pi's
+  `models.json` for `gpt`, `OPENAI_BASE_URL` for `codex`, or
+  `GOOGLE_GEMINI_BASE_URL`). Adapters receive any
   other option too.
 - Credentials in options are treated like keys: masked, withheld from what
   is published, and refused in a change. They are:
@@ -330,10 +332,11 @@ one effort level is taken to have run with the one asked for.
 | Provider | Model | Effort |
 |---|---|---|
 | `claude` | `--model` | `--effort` (low, medium, high, xhigh, max) |
-| `gpt` | `-m` | `-c model_reasoning_effort=…`; `max` becomes `xhigh`, the highest Codex accepts |
+| `gpt` | `--provider openai --model` (omitted for Pi's default OpenAI model) | `--thinking`; Pi clamps unsupported levels to the model's capabilities and the adapter reports the level used |
+| `codex` | `-m` | `-c model_reasoning_effort=…`; `max` becomes `xhigh`, the highest Codex accepts |
 | `gemini` | `--model` (`agy models` lists the slugs) | `--effort`. Levels depend on the model (`gemini-3.1-pro` offers only low and high). `agy` rejects any other level before making a request, and the adapter then retries once with the nearest level the model offers. |
 
-For `claude` and `gpt`, a level the chosen model doesn't support fails the
+For `claude` and `codex`, a level the chosen model doesn't support fails the
 attempt with an ordinary error, which doesn't fall back (unless
 `fallback-on` is `any`). Pick levels the configured model supports.
 
@@ -357,7 +360,7 @@ All optional (Settings → Secrets and variables → Actions → Variables):
 | `AI_MAINTENANCE_LABELS` | | Comma-separated labels for new pull requests. Labels that don't exist are skipped. |
 
 CLI versions are pinned in `action.yml` (`claude-code-version`,
-`codex-version`). The Antigravity CLI installs the build that Google's
+`pi-version`, `codex-version`). The Antigravity CLI installs the build that Google's
 installer manifest currently names, after checking its SHA-512. That CLI
 also updates itself. To pin a build, set `AGY_DOWNLOAD_URL` and `AGY_SHA512`
 in the job's environment.

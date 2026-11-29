@@ -1,43 +1,99 @@
 # shellcheck shell=bash
-# Provider "gpt": OpenAI Codex CLI (`codex exec`) with an OpenAI API key.
-# Pool options: "model" ("<model> [effort]": -m, model_reasoning_effort, with
-# "max" mapped to "xhigh", the highest Codex accepts), "base_url"
-# (OPENAI_BASE_URL).
-# Version: CODEX_VERSION (npm @openai/codex).
+# Provider "gpt": Pi coding agent (`pi --mode json`) with an OpenAI API key.
+# Calls the OpenAI Responses API directly, so it works with both ChatGPT
+# subscription monthly API credits and purchased API balances (unlike
+# `codex exec`, which OpenAI blocks on API-credit-enrolled organizations).
+# Pool options: "model" ("<model> [effort]": --provider openai --model,
+# --thinking; clamped levels are reported via ai_report_effort), "base_url"
+# (written to an owner-only models.json and removed after the run).
+# Version: PI_VERSION (npm @earendil-works/pi-coding-agent).
 
 # shellcheck disable=SC2034 # read by run.sh
-PROVIDER_EXHAUSTED_REGEX='insufficient_quota|exceeded your current quota|incorrect api key'
+PROVIDER_EXHAUSTED_REGEX='insufficient_quota|exceeded your current quota|credit_balance_exhausted|incorrect api key'
 # shellcheck disable=SC2034 # read by run.sh
-PROVIDER_INSTALL_ENV='CODEX_VERSION'
+PROVIDER_INSTALL_ENV='PI_VERSION'
+# shellcheck disable=SC2034 # read by run.sh
+PROVIDER_TRANSCRIPT=pi.jsonl
 
-gpt_dir() { printf '%s/codex' "$AI_TOOLS_DIR"; }
+gpt_dir() { printf '%s/pi' "$AI_TOOLS_DIR"; }
 
 provider_install() {
-    ai_npm_install "$(gpt_dir)" "@openai/codex@${CODEX_VERSION:-0.167.0}"
+    ai_npm_install "$(gpt_dir)" "@earendil-works/pi-coding-agent@${PI_VERSION:-1.7.0}"
 }
 
 # provider_run KEY PROMPT_FILE FINAL_FILE MODEL OPTIONS_JSON EFFORT
 provider_run() {
-    local key=$1 prompt=$2 final=$3 model=$4 options=$5 effort=${6:-} base_url
-    # The runner is the sandbox: Codex's own sandbox would block the
-    # network and writes outside the checkout that builds need.
-    local -a args=(exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check
-        --ephemeral --color never -o "$final")
-    [ -n "$model" ] && args+=(-m "$model")
-    if [ "$effort" = max ]; then
-        effort=xhigh
-        ai_report_effort xhigh
+    local key=$1 prompt=$2 final=$3 model=$4 options=$5 effort=${6:-} stream rc agent_dir used
+    stream="$AI_ATTEMPT_DIR/pi.jsonl"
+    agent_dir="$AI_ATTEMPT_DIR/pi-agent"
+    (umask 077 && mkdir -p "$agent_dir")
+    # Pass base_url through an owner-only models.json, reading options on
+    # stdin so gateway credentials never appear in process arguments.
+    if jq -e '(.base_url // "") != ""' >/dev/null <<<"$options"; then
+        (umask 077 && jq -c '{providers: {openai: {baseUrl: .base_url}}}' <<<"$options" >"$agent_dir/models.json")
     fi
-    [ -n "$effort" ] && args+=(-c "model_reasoning_effort=\"$effort\"")
-    base_url=$(jq -r '.base_url // ""' <<<"$options")
-    mkdir -p "$AI_ATTEMPT_DIR/codex-home"
-    local -a extra=()
-    [ -n "$base_url" ] && extra+=(OPENAI_BASE_URL="$base_url")
-    # The key is exported, never an argument (see claude.sh).
+    # The container is the sandbox. Disable extensions, MCP and untrusted
+    # project-local config (--no-approve still loads AGENTS.md); --offline
+    # avoids startup version/catalog requests to pi.dev.
+    local -a args=(--mode json --no-session --no-extensions --no-mcp --no-approve
+        --agent-dir "$agent_dir" --offline)
+    # Pi requires --model whenever --provider is given; without a model,
+    # exporting only OPENAI_API_KEY selects Pi's default OpenAI model.
+    [ -n "$model" ] && args+=(--provider openai --model "${model#openai/}")
+    [ -n "$effort" ] && args+=(--thinking "$effort")
+    # Only the pool key may authenticate; drop any other provider keys so
+    # Pi always routes through OpenAI with this attempt's key. The prompt
+    # goes on standard input, never in process arguments.
     (
-        unset OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_PROJECT_ID
-        [ "${#extra[@]}" -eq 0 ] || export "${extra[@]}"
-        export OPENAI_API_KEY="$key" CODEX_API_KEY="$key" CODEX_HOME="$AI_ATTEMPT_DIR/codex-home"
-        exec "$(gpt_dir)/node_modules/.bin/codex" "${args[@]}" - <"$prompt"
-    )
+        unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_OAUTH_TOKEN \
+            CLAUDE_CODE_OAUTH_TOKEN GEMINI_API_KEY GOOGLE_API_KEY \
+            OPENROUTER_API_KEY AZURE_OPENAI_API_KEY AZURE_OPENAI_BASE_URL \
+            OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_PROJECT_ID CODEX_API_KEY
+        export OPENAI_API_KEY="$key" PI_OFFLINE=1
+        exec "$(gpt_dir)/node_modules/.bin/pi" "${args[@]}" <"$prompt"
+    ) |
+        tee "$stream" |
+        jq --unbuffered -Rr 'fromjson? |
+            if .type == "message_end" and .message.role == "assistant" then
+                (.message.content[]?
+                    | if .type == "text" then .text
+                      elif .type == "toolCall" then "→ \(.name)"
+                      else empty end),
+                (if (.message.stopReason // "") == "error" or (.message.stopReason // "") == "aborted" then
+                    "error: \(.message.errorMessage // .message.stopReason)"
+                 else empty end)
+            elif .type == "auto_retry_end" and .success == false then
+                "error: \(.finalError // "retry failed")"
+            else empty end'
+    rc=${PIPESTATUS[0]}
+    rm -f "$agent_dir/models.json"
+    jq -Rrs '
+        [split("\n")[] | fromjson? | select(.type == "message_end" and .message.role == "assistant")]
+        | last // empty
+        | [.message.content[]? | select(.type == "text") | .text] | join("\n")
+    ' "$stream" >"$final" || true
+    # Pi --mode json exits 0 on API/provider errors and signals failure
+    # through stopReason on the final assistant message.
+    if [ "$rc" -eq 0 ] && ! jq -Rse '
+        [split("\n")[] | fromjson? | select(.type == "message_end" and .message.role == "assistant")]
+        | (length > 0) and (last | (.message.stopReason // "") == "stop")
+    ' "$stream" >/dev/null; then
+        rc=1
+    fi
+    jq -Rr 'fromjson? |
+        if .type == "message_end" and .message.role == "assistant" and (.message.errorMessage // "") != "" then
+            .message.errorMessage
+        elif .type == "auto_retry_end" and .success == false and (.finalError // "") != "" then
+            .finalError
+        else empty end' "$stream" >"$AI_ATTEMPT_DIR/error.txt" || true
+    if [ -n "$effort" ]; then
+        used=$(jq -Rrs '
+            [split("\n")[] | fromjson? | select(.type == "message_end" and .message.role == "assistant")]
+            | last | (.message.providerThinkingLevel // .message.thinkingLevel // "")
+        ' "$stream" 2>/dev/null || true)
+        if [ -n "$used" ] && [ "$used" != "$effort" ] && ai_is_effort "$used"; then
+            ai_report_effort "$used"
+        fi
+    fi
+    return "$rc"
 }
