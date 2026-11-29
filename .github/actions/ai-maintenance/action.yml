@@ -79,6 +79,11 @@ inputs:
   result-artifact:
     description: Name of the artifact holding the result.
     default: ai-maintenance-result
+  extra-protected-paths:
+    description: >-
+      Additional whitespace-separated path prefixes that maintenance changes
+      may not touch (.github/workflows/ is always protected).
+    default: ""
 
 outputs:
   status:
@@ -136,6 +141,7 @@ runs:
         AI_SANDBOX_IMAGE: ${{ inputs.container-image }}
         AI_SANDBOX_SETUP: ${{ inputs.container-setup }}
         AI_STATE_DIR: ${{ runner.temp }}/ai-maintenance
+        AI_EXTRA_PROTECTED_PATHS: ${{ inputs.extra-protected-paths }}
         CLAUDE_CODE_VERSION: ${{ inputs.claude-code-version }}
         CODEX_VERSION: ${{ inputs.codex-version }}
       run: '"$GITHUB_ACTION_PATH/run.sh"'

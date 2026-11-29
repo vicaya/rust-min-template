@@ -126,6 +126,22 @@ check_workflow() {
     done
     [ "$write_clean" != true ] || ok "$wf: write jobs never see keys or run the agent"
 
+    if [ "$kind" = root ]; then
+        local publish_body extra_val
+        publish_body=$(job_body "$wf" publish)
+        extra_val=$(sed -n 's/^  EXTRA_PROTECTED_PATHS:[[:space:]]*//p' "$wf" | head -n 1)
+        # shellcheck disable=SC2016 # literal GitHub Actions expression
+        if grep -qF 'template/.github/workflows/' <<<"$extra_val" &&
+            grep -qF 'extra-protected-paths: ${{ env.EXTRA_PROTECTED_PATHS }}' <<<"$maintain" &&
+            grep -qF 'extra-protected-paths: ${{ env.EXTRA_PROTECTED_PATHS }}' <<<"$publish_body" &&
+            bash -c '. "$1"; AI_EXTRA_PROTECTED_PATHS=$2; ai_protected_path ".github/workflows/ci.yml" && ai_protected_path "template/.github/workflows/ci.yml"' \
+                _ .github/actions/ai-maintenance/lib.sh "$extra_val"; then
+            ok "$wf: protects template/.github/workflows/ in maintain and publish"
+        else
+            fail "$wf: protects template/.github/workflows/ in maintain and publish"
+        fi
+    fi
+
     local checkout_ok=true
     for name in "${jobs[@]}"; do
         body=$(job_body "$wf" "$name")

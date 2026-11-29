@@ -138,6 +138,7 @@ provider_run() {
             echo '*.txt filter=x' >.gitattributes
             echo changed >>file.txt; printf 'done\n' >"$final" ;;
         workflow-*) mkdir -p .github/workflows && echo 'on: push' >.github/workflows/new.yml; printf 'done\n' >"$final" ;;
+        tplworkflow-*) mkdir -p template/.github/workflows && echo 'on: push' >template/.github/workflows/new.yml; printf 'done\n' >"$final" ;;
         keyname*) : >"n-$key"; printf 'done\n' >"$final" ;;
         locked-*) mkdir -p locked/sub && : >locked/sub/f && chmod 000 locked/sub locked; printf 'done\n' >"$final" ;;
         quotewholename-*) : >"n $(sed -n '/^## Maintenance instructions$/,$p' "$prompt" | tail -n +3)"; printf 'done\n' >"$final" ;;
@@ -1213,6 +1214,17 @@ eq "run: changes to workflow files are not published" "1 failed" "$rc $(output s
 check "run: ... no patch is left, and the log says why" bash -c \
     '[ ! -e "$1/result/changes.patch" ] && grep -q ".github/workflows/new.yml" "$2"' _ "$state" "$tmp/workflow/log"
 
+check "lib: AI_EXTRA_PROTECTED_PATHS protects extra prefixes without weakening .github/workflows/" bash -c \
+    '. "$1";
+     AI_EXTRA_PROTECTED_PATHS="template/.github/workflows/" ai_protected_path "template/.github/workflows/ci.yml" &&
+     AI_EXTRA_PROTECTED_PATHS="template/.github/workflows/" ai_protected_path "Template/.GitHub/Workflows/CI.yml" &&
+     AI_EXTRA_PROTECTED_PATHS="template/.github/workflows/" ai_protected_path ".github/workflows/ci.yml" &&
+     ! AI_EXTRA_PROTECTED_PATHS="template/.github/workflows/" ai_protected_path "template/src/lib.rs"' _ "$action/lib.sh"
+run_case tplworkflow '[{"claude":["tplworkflow-1"]}]' AI_EXTRA_PROTECTED_PATHS="template/.github/workflows/"
+eq "run: changes under AI_EXTRA_PROTECTED_PATHS are not published" "1 failed" "$rc $(output status)"
+check "run: ... no patch is left, and the log names template/.github/workflows/new.yml" bash -c \
+    '[ ! -e "$1/result/changes.patch" ] && grep -q "template/.github/workflows/new.yml" "$2"' _ "$state" "$tmp/tplworkflow/log"
+
 # A linked worktree shares its repository with the main checkout: copying
 # it would hand the agent (and the credential cleanup) the original.
 repo=$tmp/wt/repo
@@ -1652,6 +1664,22 @@ result=$tmp/result3
 publish MODE=create BASE_BRANCH=main GITHUB_RUN_ID=97
 check "publish: a patch touching .github/workflows/ is refused before any push" bash -c \
     '[ "$3" = 1 ] && ! git -C "$1" rev-parse -q --verify "refs/heads/ai-maintenance/$2-97" >/dev/null && grep -q "workflows" "$4"' \
+    _ "$remote" "$(date -u +%Y%m%d)" "$rc" "$tmp/pub.log"
+
+git -C "$work" reset -q --hard "$main"
+git -C "$work" checkout -q main
+git -C "$work" clean -qfd
+mkdir -p "$tmp/result4" "$work/template/.github/workflows"
+cp "$tmp/result2/summary.md" "$tmp/result4/"
+echo 'on: push' >"$work/template/.github/workflows/evil.yml"
+git -C "$work" add -N template/.github/workflows/evil.yml
+git -C "$work" diff --binary >"$tmp/result4/changes.patch"
+git -C "$work" rm -q --cached template/.github/workflows/evil.yml && rm -rf "$work/template"
+jq --arg b "$main" '.base_sha = $b | .status = "changed"' "$result/meta.json" >"$tmp/result4/meta.json"
+result=$tmp/result4
+publish MODE=create BASE_BRANCH=main GITHUB_RUN_ID=96 AI_EXTRA_PROTECTED_PATHS="template/.github/workflows/"
+check "publish: a patch touching AI_EXTRA_PROTECTED_PATHS is refused before any push" bash -c \
+    '[ "$3" = 1 ] && ! git -C "$1" rev-parse -q --verify "refs/heads/ai-maintenance/$2-96" >/dev/null && grep -q "template/.github/workflows/evil.yml" "$4"' \
     _ "$remote" "$(date -u +%Y%m%d)" "$rc" "$tmp/pub.log"
 
 # As root, the fake really opens directories (the run's are owner-only):

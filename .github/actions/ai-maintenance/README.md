@@ -484,13 +484,15 @@ minutes):
 - A review round fails if someone pushes to the PR branch while the agent
   is working, because the patch would no longer apply cleanly. The next
   round (or a human) picks it up.
-- Changes under `.github/workflows/` are never published: workflow files
-  run with the repository's secrets as soon as they are pushed, so they
-  take a separate, human-reviewed path. The agent run refuses a patch that
-  touches them, the publish job checks again, and the publishing token
-  should not have the *Workflows* permission, so GitHub rejects such a
-  push as well. If maintenance should change a workflow, the agent can
-  describe the change in its final message for a human to make.
+- Changes under `.github/workflows/` (and any repository-specific prefixes
+  passed via `extra-protected-paths`, such as `template/.github/workflows/`)
+  are never published: workflow files run with the repository's secrets as
+  soon as they are pushed, so they take a separate, human-reviewed path.
+  The agent run refuses a patch that touches them, the publish job checks
+  again, and the publishing token should not have the *Workflows*
+  permission, so GitHub rejects root workflow pushes as well. If
+  maintenance should change a workflow, the agent can describe the change
+  in its final message for a human to make.
 - A watch occupies a runner for up to the quiet period (90 minutes) per
   round.
 - The watch's state (every feedback item handed over, by ID and body

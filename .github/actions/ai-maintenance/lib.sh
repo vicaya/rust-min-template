@@ -307,8 +307,22 @@ ai_secret_fragments() {
 
 # Paths a maintenance change may not touch: workflow files run with the
 # repository's secrets as soon as they are pushed, so they take a separate,
-# reviewed path (see README, Limits). Compared case-insensitively.
+# reviewed path (see README, Limits). Callers may add repository-specific
+# prefixes via AI_EXTRA_PROTECTED_PATHS (whitespace-separated); the base
+# list always applies. Compared case-insensitively.
 AI_PROTECTED_PATHS=".github/workflows/"
+
+# ai_protected_paths: prints the active protected path prefixes (space-separated).
+ai_protected_paths() {
+    local out=$AI_PROTECTED_PATHS prefix
+    if [ -n "${AI_EXTRA_PROTECTED_PATHS:-}" ]; then
+        while IFS= read -r prefix; do
+            [ -n "$prefix" ] || continue
+            out="$out $prefix"
+        done < <(printf '%s\n' "$AI_EXTRA_PROTECTED_PATHS" | tr -s ' \t\r\n' '\n')
+    fi
+    printf '%s' "$out"
+}
 
 # ai_protected_path PATH: success when PATH is under a protected prefix.
 ai_protected_path() {
@@ -316,6 +330,12 @@ ai_protected_path() {
     for prefix in $AI_PROTECTED_PATHS; do
         case "$p" in "${prefix,,}"*) return 0 ;; esac
     done
+    if [ -n "${AI_EXTRA_PROTECTED_PATHS:-}" ]; then
+        while IFS= read -r prefix; do
+            [ -n "$prefix" ] || continue
+            case "$p" in "${prefix,,}"*) return 0 ;; esac
+        done < <(printf '%s\n' "$AI_EXTRA_PROTECTED_PATHS" | tr -s ' \t\r\n' '\n')
+    fi
     return 1
 }
 

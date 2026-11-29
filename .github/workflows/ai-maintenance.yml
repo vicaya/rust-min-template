@@ -65,6 +65,7 @@ env:
   # Repository variables (Settings → Secrets and variables → Actions →
   # Variables) tune the workflow without editing it.
   BRANCH_PREFIX: ${{ vars.AI_MAINTENANCE_BRANCH_PREFIX || 'ai-maintenance/' }}
+  EXTRA_PROTECTED_PATHS: template/.github/workflows/
   ACTION_DIR: _ai-maintenance # trusted copy of the action, from github.sha
 
 jobs:
@@ -184,6 +185,7 @@ jobs:
               USER=agent 'PATH=/opt/rust/cargo/bin:$PATH' >>/etc/ai-maintenance/env
           # --- End of repository setup.
           branch-prefix: ${{ env.BRANCH_PREFIX }}
+          extra-protected-paths: ${{ env.EXTRA_PROTECTED_PATHS }}
           # Nightly runs pause while a maintenance pull request is open.
           max-open-prs: ${{ inputs.mode == 'review' && '0' || vars.AI_MAINTENANCE_MAX_OPEN_PRS || '1' }}
 
@@ -226,6 +228,7 @@ jobs:
           pr: ${{ inputs.pr }}
           round: ${{ inputs.round }}
           branch-prefix: ${{ env.BRANCH_PREFIX }}
+          extra-protected-paths: ${{ env.EXTRA_PROTECTED_PATHS }}
           draft: ${{ vars.AI_MAINTENANCE_DRAFT || 'false' }}
           labels: ${{ vars.AI_MAINTENANCE_LABELS }}
 

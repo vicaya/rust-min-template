@@ -18,6 +18,8 @@
 #   BASE_BRANCH     create: the pull request's base branch
 #   PR_DRAFT        create: "true" opens a draft
 #   PR_LABELS       create: comma-separated labels (missing labels are skipped)
+#   AI_EXTRA_PROTECTED_PATHS  optional whitespace-separated path prefixes
+#                   refused in addition to .github/workflows/
 #   RUN_URL         link to the workflow run, for the footer
 #   GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL   commit identity (default github-actions[bot])
 #
@@ -105,7 +107,7 @@ commit() { # subject
     git diff --cached --name-only -z --no-renames HEAD >"$names"
     while IFS= read -r -d '' path; do
         if ai_protected_path "$path"; then
-            ai_log "the changes touch $(ai_printable "$path") (under $AI_PROTECTED_PATHS); not publishing"
+            ai_log "the changes touch $(ai_printable "$path") (under $(ai_protected_paths)); not publishing"
             exit 1
         fi
     done <"$names"

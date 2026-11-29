@@ -38,6 +38,11 @@ inputs:
   result-artifact:
     description: Name of the agent run's result artifact.
     default: ai-maintenance-result
+  extra-protected-paths:
+    description: >-
+      Additional whitespace-separated path prefixes that maintenance changes
+      may not touch (.github/workflows/ is always protected).
+    default: ""
 
 outputs:
   pr-number:
@@ -71,5 +76,6 @@ runs:
         BASE_BRANCH: ${{ inputs.base-branch }}
         PR_DRAFT: ${{ inputs.draft }}
         PR_LABELS: ${{ inputs.labels }}
+        AI_EXTRA_PROTECTED_PATHS: ${{ inputs.extra-protected-paths }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: '"$GITHUB_ACTION_PATH/../publish.sh"'

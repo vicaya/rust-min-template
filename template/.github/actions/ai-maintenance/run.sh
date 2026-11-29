@@ -43,6 +43,8 @@
 #   AI_KEEP_RAW_STATE      true keeps the raw files (prompt, attempts, tools)
 #                          after the run, for debugging; by default only the
 #                          sanitized output is left
+#   AI_EXTRA_PROTECTED_PATHS  optional whitespace-separated path prefixes
+#                          refused in addition to .github/workflows/
 #   AI_PROVIDERS_DIR       adapter directory (default: providers/ next to this file)
 #
 # Exit status: 0 when an agent finished (with or without changes), 1 when
@@ -671,7 +673,7 @@ if [ -s "$export_dir/changes.patch" ]; then
     { ai_contains_key "$quoted" "$state/names" || ai_contains_text "$quoted_whole" "$state/names"; } &&
         refuse "a changed file's name quotes the private instructions"
     while IFS= read -r -d '' path; do
-        ai_protected_path "$path" && refuse "the changes touch $(ai_printable "$path") (under $AI_PROTECTED_PATHS)"
+        ai_protected_path "$path" && refuse "the changes touch $(ai_printable "$path") (under $(ai_protected_paths))"
     done <"$state/names"
     changed=$state/changed
     git -C "$verify" diff --cached --raw -z --no-abbrev --no-renames --diff-filter=AMT "$base" >"$changed" ||
