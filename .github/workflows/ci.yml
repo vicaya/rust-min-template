@@ -207,12 +207,27 @@ jobs:
             echo complete=true >> "$GITHUB_OUTPUT"
           fi
 
+  # Runs the AI maintenance action's offline self-test and checks the
+  # workflow isolation invariants on both the root and template workflows.
+  ai-maintenance:
+    name: AI maintenance self-test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check AI maintenance action and workflows
+        run: bash scripts/ci/check-ai-maintenance.sh
+
   # The one check to require in branch protection; see the `ci-passed` job
   # in template/.github/workflows/ci.yml.
   ci-passed:
     name: CI passed
     if: always()
-    needs: [changes, generate, docs, coverage]
+    needs: [changes, generate, docs, coverage, ai-maintenance]
     runs-on: ubuntu-24.04
     steps:
       - name: Check job results
