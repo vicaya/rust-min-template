@@ -1699,6 +1699,58 @@ for bad_role in read triage none pull "admin,read" " , "; do
 done
 watch PR=16 SINCE=2026-02-06T00:00:00Z TRUSTED_ASSOCIATIONS=OWNER
 eq "watch: removed TRUSTED_ASSOCIATIONS is rejected as a configuration error" 2 "$rc"
+# Exercise the composite watch/action.yml manifest end-to-end: mirror GitHub
+# Actions ignoring undeclared inputs so removing trusted-associations from
+# watch/action.yml would fail this test instead of silently falling back.
+watch_action() { # input=value ...
+    outf=$tmp/watch.out
+    : >"$outf"
+    rm -f "$tmp/watch-state.txt"
+    local -A inp=()
+    local k v kv
+    while IFS=$'\t' read -r k v; do
+        [ -n "$k" ] && inp["$k"]=$v
+    done < <(awk '
+        /^inputs:[[:space:]]*$/ { in_inp = 1; next }
+        in_inp && /^[^[:space:]]/ { in_inp = 0 }
+        in_inp && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+            cur = $1; sub(/:$/, "", cur); seen[cur] = 1; def[cur] = ""; next
+        }
+        in_inp && cur != "" && /^    default:[[:space:]]*/ {
+            val = $0; sub(/^    default:[[:space:]]*/, "", val)
+            if (val ~ /^".*"$/) val = substr(val, 2, length(val) - 2)
+            else if (val ~ /^'\''.*'\''$/) val = substr(val, 2, length(val) - 2)
+            def[cur] = val
+        }
+        END { for (k in seen) printf "%s\t%s\n", k, def[k] }
+    ' "$action/watch/action.yml")
+    for kv in "$@"; do
+        k=${kv%%=*} v=${kv#*=}
+        [ "${inp[$k]+set}" = set ] && inp["$k"]=$v
+    done
+    local env_args=()
+    while IFS=$'\t' read -r k v; do
+        [ -n "$k" ] && env_args+=("$k=${inp[$v]-}")
+    done < <(awk '
+        /^      env:[[:space:]]*$/ { in_env = 1; next }
+        in_env && !/^        / { in_env = 0 }
+        in_env && /^        [A-Z0-9_]+:[[:space:]]*\$\{\{[[:space:]]*inputs\.[A-Za-z0-9_-]+[[:space:]]*\}\}[[:space:]]*$/ {
+            line = $0; sub(/^        /, "", line)
+            split(line, p, ":")
+            var = p[1]
+            sub(/^.*inputs\./, "", line); sub(/[[:space:]]*\}\}[[:space:]]*$/, "", line)
+            printf "%s\t%s\n", var, line
+        }
+    ' "$action/watch/action.yml")
+    env PATH="$bin:$PATH" FAKE_GH="$gh_dir" GITHUB_REPOSITORY=o/r \
+        FEEDBACK_FILE="$tmp/feedback-out.md" STATE_FILE="$tmp/watch-state.txt" GITHUB_OUTPUT="$outf" \
+        "${env_args[@]}" "$action/watch.sh" >"$tmp/watch.log" 2>&1
+    rc=$?
+}
+watch_action pr=16 since=2026-02-06T00:00:00Z quiet-minutes=0 poll-seconds=0 settle-seconds=0 trusted-associations=OWNER
+eq "watch action: deprecated trusted-associations input is forwarded and rejected" 2 "$rc"
+watch_action pr=16 since=2026-02-06T00:00:00Z quiet-minutes=0 poll-seconds=0 settle-seconds=0
+eq "watch action: omitted trusted-associations defaults to empty and runs with trusted-roles" "0 feedback" "$rc $(output status)"
 # Demotion during the settle period drops the user's pending feedback.
 pr_json open ai-maintenance/20260206-2 o/r 17
 echo '[{"id":91,"user":{"login":"demoted"},"author_association":"COLLABORATOR","body":"Revoked mid-settle","path":"a","line":1,"created_at":"2026-02-06T11:00:00Z","html_url":"u17"}]' \

@@ -34,6 +34,9 @@ inputs:
   trusted-roles:
     description: Repository roles verified live via GitHub's collaborator permission API when trusted-users is empty.
     default: admin,maintain
+  trusted-associations:
+    description: Deprecated and rejected (author_association does not verify repository permissions); use trusted-users or trusted-roles.
+    default: ""
   trusted-bots:
     description: Comma-separated bot logins whose reviews count.
     default: ""
@@ -77,6 +80,7 @@ runs:
         SETTLE_SECONDS: ${{ inputs.settle-seconds }}
         TRUSTED_USERS: ${{ inputs.trusted-users }}
         TRUSTED_ROLES: ${{ inputs.trusted-roles }}
+        TRUSTED_ASSOCIATIONS: ${{ inputs.trusted-associations }}
         TRUSTED_BOTS: ${{ inputs.trusted-bots }}
       # The feedback and the state go to a fresh directory of this
       # invocation's own (the feedback-file and state-file outputs).
