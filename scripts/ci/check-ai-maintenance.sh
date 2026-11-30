@@ -90,6 +90,15 @@ check_workflow() {
         fail "$wf: review state travels as an artifact named by its run"
     fi
 
+    # shellcheck disable=SC2016 # literal GitHub Actions expression
+    if grep -qF 'trusted-users: ${{ vars.AI_MAINTENANCE_TRUSTED_USERS }}' <<<"$watch" &&
+        grep -qF "trusted-roles: \${{ vars.AI_MAINTENANCE_TRUSTED_ROLES || 'admin,maintain' }}" <<<"$watch" &&
+        ! grep -qF 'trusted-associations' "$wf"; then
+        ok "$wf: watch configures explicit trusted-users/trusted-roles without author_association"
+    else
+        fail "$wf: watch configures explicit trusted-users/trusted-roles without author_association"
+    fi
+
     local maintain pool_count
     maintain=$(job_body "$wf" maintain)
     pool_count=$(grep -cF 'secrets.AI_KEY_POOL' "$wf" || true)
@@ -102,6 +111,12 @@ check_workflow() {
         ok "$wf: only maintain sees AI_KEY_POOL, has no write permission or cache, and uses container-setup"
     else
         fail "$wf: only maintain sees AI_KEY_POOL, has no write permission or cache, and uses container-setup"
+    fi
+
+    if grep -qF "(github.event_name != 'schedule' || vars.AI_MAINTENANCE_SCHEDULE == 'true')" <<<"$maintain"; then
+        ok "$wf: scheduled runs are opt-in via AI_MAINTENANCE_SCHEDULE"
+    else
+        fail "$wf: scheduled runs are opt-in via AI_MAINTENANCE_SCHEDULE"
     fi
 
     local setup
