@@ -5,6 +5,11 @@ edition = "2024"
 description = "A minimal Rust crate."
 readme = "README.md"
 license = "FSL-1.1-ALv2"
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 
 [dependencies]
+# Must match the Verus release pinned in scripts/verus.sh.
+vstd = "=0.0.0-2026-12-20-0236"
+
+[package.metadata.verus]
+verify = true

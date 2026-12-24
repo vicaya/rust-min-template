@@ -28,6 +28,7 @@ runs:
         cmp scripts/ci/publish-badges.sh "$GITHUB_WORKSPACE/template/scripts/ci/publish-badges.sh"
         cmp scripts/ci/docs-only.sh "$GITHUB_WORKSPACE/template/scripts/ci/docs-only.sh"
         cmp scripts/ci/test-badges.sh "$GITHUB_WORKSPACE/template/scripts/ci/test-badges.sh"
+        cmp scripts/verus.sh "$GITHUB_WORKSPACE/template/scripts/verus.sh"
         cmp .github/actions/rust/action.yml "$GITHUB_WORKSPACE/template/.github/actions/rust/action.yml"
         grep -qx "Copyright $(date +%Y) Sky Computing LLC" LICENSE
         test -f .github/workflows/ci.yml

@@ -203,6 +203,30 @@ jobs:
             echo complete=true >> "$GITHUB_OUTPUT"
           fi
 
+  # Proves the generated project; see the `verus` job in
+  # template/.github/workflows/ci.yml.
+  verus:
+    name: Verus proofs
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install stable Rust
+        uses: ./template/.github/actions/rust
+
+      - name: Install cargo-generate
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-generate
+
+      - uses: ./.github/actions/generate-project
+
+      - name: Verify
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: sh scripts/verus.sh focus --locked --all-features
+
   # Tests the badge scripts the template ships against a local repository. A
   # pull request doesn't publish badges, so nothing else runs those scripts
   # before merge.
@@ -237,7 +261,7 @@ jobs:
   ci-passed:
     name: CI passed
     if: always()
-    needs: [changes, generate, docs, coverage, scripts, ai-maintenance]
+    needs: [changes, generate, docs, coverage, verus, scripts, ai-maintenance]
     runs-on: ubuntu-24.04
     steps:
       - name: Check job results

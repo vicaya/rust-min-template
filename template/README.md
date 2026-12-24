@@ -13,6 +13,7 @@ cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features
 cargo coverage
+scripts/verus.sh focus
 ```
 
 `cargo coverage` is an alias (in `.cargo/config.toml`) for `cargo llvm-cov`
@@ -20,13 +21,21 @@ that fails if line coverage is below 85%. Change `--fail-under-lines` there to
 move the threshold. It needs `cargo install cargo-llvm-cov` and
 `rustup component add llvm-tools-preview`.
 
+`scripts/verus.sh focus` proves the `ensures` clauses in the crate's `verus!`
+blocks with [Verus](https://github.com/verus-lang/verus); see `max` in
+`src/lib.rs`. The script installs a pinned Verus release and the exact Rust
+toolchain that release needs, which can be older than the crate's
+`rust-version`. While it is older, code that Verus compiles cannot use newer
+Rust features. To upgrade Verus, follow the
+comment at the top of the script and change `vstd` in `Cargo.toml` with it.
+
 ## CI
 
 GitHub Actions runs the same formatting, lint, test, doc, and coverage checks
-on pushes to `main` and on pull requests, plus a `cargo check` on the minimum
-supported Rust version declared in `Cargo.toml`. The formatting, lint, test
+on pushes to `main` and on pull requests, plus the Verus proofs and a
+`cargo check` on the minimum supported Rust version declared in `Cargo.toml`. The formatting, lint, test
 and doc checks run on both x86_64 and aarch64 Linux. Dependabot keeps actions
-and crates up to date.
+and crates up to date, except `vstd`, which is upgraded together with Verus.
 
 A change that touches only documentation (Markdown files and `LICENSE`, as
 decided by `scripts/ci/docs-only.sh`) skips the build and test jobs and runs

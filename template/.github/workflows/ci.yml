@@ -267,6 +267,20 @@ jobs:
       - name: Check
         run: cargo check --locked --all-targets --all-features
 
+  # Proves the `ensures` clauses in verus! blocks. scripts/verus.sh pins the
+  # Verus release and its rustc. x86_64 only: proofs do not depend on the
+  # host.
+  verus:
+    name: Verus proofs
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify
+        run: sh scripts/verus.sh focus --locked --all-features
+
   # The one check to require in branch protection. A job skipped for a
   # docs-only change satisfies a required check, except a matrix job: it
   # reports under its unexpanded name, so a required `Format, lint, test,
@@ -275,7 +289,7 @@ jobs:
   ci-passed:
     name: CI passed
     if: always()
-    needs: [changes, rust, docs, coverage, msrv, scripts]
+    needs: [changes, rust, docs, coverage, msrv, scripts, verus]
     runs-on: ubuntu-24.04
     steps:
       - name: Check job results
