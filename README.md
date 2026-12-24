@@ -34,7 +34,8 @@ placeholders, so use `cargo generate` instead.
 - A pinned Verus toolchain in `scripts/verus.sh`, used both locally and by a
   CI job that checks the proofs. It downloads a checksummed Verus release for
   Linux or macOS and installs the Rust version that release needs (currently
-  1.100.1) next to the crate's own.
+  1.100.1) next to the crate's own. Code that needs a newer Rust than Verus
+  supports goes behind `#[cfg(not(verus_only))]`.
 - Docs-only changes skip the build and test jobs. When a pull request or
   push changes only Markdown files and `LICENSE` files
   (`scripts/ci/docs-only.sh`), CI runs just the doctests and rustdoc, which

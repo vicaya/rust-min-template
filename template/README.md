@@ -25,17 +25,28 @@ move the threshold. It needs `cargo install cargo-llvm-cov` and
 blocks with [Verus](https://github.com/verus-lang/verus); see `max` in
 `src/lib.rs`. The script installs a pinned Verus release and the exact Rust
 toolchain that release needs, which can be older than the crate's
-`rust-version`. While it is older, code that Verus compiles cannot use newer
-Rust features. To upgrade Verus, follow the
-comment at the top of the script and change `vstd` in `Cargo.toml` with it.
+`rust-version`. To upgrade Verus, follow the comment at the top of the script
+and change `vstd` in `Cargo.toml` with it.
+
+Verus compiles the whole crate with its own toolchain, not only the `verus!`
+blocks. Hide code that needs a newer Rust from it, preferably as a module:
+
+```rust,ignore
+#[cfg(not(verus_only))]
+mod uses_newer_rust;
+```
+
+Normal builds, tests and lints still include that code. Code that Verus does
+compile cannot refer to it.
 
 ## CI
 
 GitHub Actions runs the same formatting, lint, test, doc, and coverage checks
 on pushes to `main` and on pull requests, plus the Verus proofs and a
-`cargo check` on the minimum supported Rust version declared in `Cargo.toml`. The formatting, lint, test
-and doc checks run on both x86_64 and aarch64 Linux. Dependabot keeps actions
-and crates up to date, except `vstd`, which is upgraded together with Verus.
+`cargo check` on the minimum supported Rust version declared in `Cargo.toml`.
+The formatting, lint, test and doc checks run on both x86_64 and aarch64
+Linux. Dependabot keeps actions and crates up to date, except `vstd`, which is
+upgraded together with Verus.
 
 A change that touches only documentation (Markdown files and `LICENSE`, as
 decided by `scripts/ci/docs-only.sh`) skips the build and test jobs and runs

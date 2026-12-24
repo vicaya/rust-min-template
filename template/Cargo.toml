@@ -13,3 +13,7 @@ vstd = "=0.0.0-2026-12-20-0236"
 
 [package.metadata.verus]
 verify = true
+
+[lints.rust]
+# Set by `cargo verus`; `#[cfg(not(verus_only))]` hides code from it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
