@@ -22,14 +22,20 @@ placeholders, so use `cargo generate` instead.
 
 ## What you get
 
-- `Cargo.toml` for a library crate (edition 2024, `rust-version = "1.100.1"`,
-  no dependencies), with a committed `Cargo.lock` that CI builds with.
-- `src/lib.rs` with `#![forbid(unsafe_code)]`, the README as crate docs, and a
-  smoke test.
+- `Cargo.toml` for a library crate (edition 2024, `rust-version = "1.101.0"`,
+  with the Verus standard library `vstd` as its only dependency), with a
+  committed `Cargo.lock` that CI builds with.
+- `src/lib.rs` with `#![forbid(unsafe_code)]`, the README as crate docs, a
+  small function proved with [Verus], and smoke tests.
 - GitHub Actions CI: `rustfmt`, `clippy -D warnings`, tests, doctests and
   `rustdoc -D warnings` on both x86_64 and aarch64 Linux
   (`ubuntu-24.04-arm`), a line coverage gate, and a `cargo check` on the
   declared minimum Rust version. Third-party actions are pinned to commits.
+- A pinned Verus toolchain in `scripts/verus.sh`, used both locally and by a
+  CI job that checks the proofs. It downloads a checksummed Verus release for
+  Linux or macOS and installs the Rust version that release needs (currently
+  1.100.1) next to the crate's own. Code that needs a newer Rust than Verus
+  supports goes behind `#[cfg(not(verus_only))]`.
 - Docs-only changes skip the build and test jobs. When a pull request or
   push changes only Markdown files and `LICENSE` files
   (`scripts/ci/docs-only.sh`), CI runs just the doctests and rustdoc, which
@@ -110,4 +116,5 @@ Copyright 2026 Sky Computing LLC. Licensed under `FSL-1.1-ALv2`; see
 `LICENSE`.
 
 [cargo-generate]: https://github.com/cargo-generate/cargo-generate
+[Verus]: https://github.com/verus-lang/verus
 [cargo-llvm-cov]: https://github.com/taiki-e/cargo-llvm-cov
