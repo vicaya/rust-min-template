@@ -3,8 +3,8 @@
 # 1. .github/actions/ai-maintenance/ and template/.github/actions/ai-maintenance/
 #    match file for file (contents and executable bit).
 # 2. The action's offline self-test passes with 0 failures.
-# 3. Both .github/workflows/ai-maintenance.yml and
-#    template/.github/workflows/ai-maintenance.yml satisfy the workflow
+# 3. ai-maintenance.yml and ai-review.yml, in .github/workflows/ and in
+#    template/.github/workflows/, satisfy the workflow
 #    isolation invariants (minimal permissions, key pool only in the
 #    read-only agent job with no cache, write jobs without keys or agent,
 #    persist-credentials: false on every checkout, action scripts loaded
@@ -56,10 +56,12 @@ job_body() {
     ' "$1"
 }
 
-check_workflow() {
-    local wf=$1 kind=$2
-    local jobs=(watch maintain publish follow-up)
-    local name body
+# check_isolation FILE KEY_JOB JOB...: what holds for every workflow here,
+# KEY_JOB being the only one that sees the pool.
+check_isolation() {
+    local wf=$1 key_job=$2
+    shift 2
+    local jobs=("$@") name body
 
     if grep -qx 'permissions: {}' "$wf"; then
         ok "$wf: top-level permissions are empty"
@@ -77,85 +79,33 @@ check_workflow() {
     done
     [ "$all_perms" != true ] || ok "$wf: every job declares its permissions"
 
-    local watch follow
-    watch=$(job_body "$wf" watch)
-    follow=$(job_body "$wf" follow-up)
-    # shellcheck disable=SC2016 # literal GitHub Actions expression
-    if grep -qx '      actions: read' <<<"$watch" &&
-        grep -qF 'run-id: ${{ inputs.state-run }}' <<<"$watch" &&
-        grep -qF 'state-run=' <<<"$follow" &&
-        ! grep -qF 'outputs.until' "$wf"; then
-        ok "$wf: review state travels as an artifact named by its run"
-    else
-        fail "$wf: review state travels as an artifact named by its run"
-    fi
-
-    # shellcheck disable=SC2016 # literal GitHub Actions expression
-    if grep -qF 'trusted-users: ${{ vars.AI_MAINTENANCE_TRUSTED_USERS }}' <<<"$watch" &&
-        grep -qF "trusted-roles: \${{ vars.AI_MAINTENANCE_TRUSTED_ROLES || 'admin,maintain' }}" <<<"$watch" &&
-        ! grep -qF 'trusted-associations' "$wf"; then
-        ok "$wf: watch configures explicit trusted-users/trusted-roles without author_association"
-    else
-        fail "$wf: watch configures explicit trusted-users/trusted-roles without author_association"
-    fi
-
-    local maintain pool_count
-    maintain=$(job_body "$wf" maintain)
+    local key_body pool_count
+    key_body=$(job_body "$wf" "$key_job")
     pool_count=$(grep -cF 'secrets.AI_KEY_POOL' "$wf" || true)
+    # shellcheck disable=SC2016 # literal GitHub Actions expression
     if [ "$pool_count" -eq 1 ] &&
-        grep -qF 'secrets.AI_KEY_POOL' <<<"$maintain" &&
-        ! grep -qF ': write' <<<"$maintain" &&
-        ! grep -qF 'AI_MAINTENANCE_TOKEN' <<<"$maintain" &&
-        ! grep -qE 'rust-cache|actions/cache|cache:' <<<"$maintain" &&
-        grep -qF 'container-setup: |' <<<"$maintain"; then
-        ok "$wf: only maintain sees AI_KEY_POOL, has no write permission or cache, and uses container-setup"
+        grep -qF 'secrets.AI_KEY_POOL' <<<"$key_body" &&
+        ! grep -qF ': write' <<<"$key_body" &&
+        ! grep -qF 'AI_MAINTENANCE_TOKEN' <<<"$key_body" &&
+        ! grep -qE 'rust-cache|actions/cache|cache:' <<<"$key_body" &&
+        grep -qF 'container-setup-file: ${{ github.workspace }}/_ai-maintenance/.github/ai-maintenance-setup.sh' <<<"$key_body"; then
+        ok "$wf: only $key_job sees AI_KEY_POOL, has no write permission or cache, and uses the shared container setup"
     else
-        fail "$wf: only maintain sees AI_KEY_POOL, has no write permission or cache, and uses container-setup"
-    fi
-
-    if grep -qF "(github.event_name != 'schedule' || vars.AI_MAINTENANCE_SCHEDULE == 'true')" <<<"$maintain"; then
-        ok "$wf: scheduled runs are opt-in via AI_MAINTENANCE_SCHEDULE"
-    else
-        fail "$wf: scheduled runs are opt-in via AI_MAINTENANCE_SCHEDULE"
-    fi
-
-    local setup
-    setup=$(awk '/container-setup: \|/{f=1} f' <<<"$maintain")
-    if grep -qF 'rustup' <<<"$setup" &&
-        grep -qF 'cargo-llvm-cov' <<<"$setup" &&
-        { [ "$kind" != root ] || grep -qF 'cargo-generate' <<<"$setup"; }; then
-        ok "$wf: container-setup installs required repository tools"
-    else
-        fail "$wf: container-setup installs required repository tools"
+        fail "$wf: only $key_job sees AI_KEY_POOL, has no write permission or cache, and uses the shared container setup"
     fi
 
     local write_clean=true
-    for name in publish follow-up; do
+    for name in "${jobs[@]}"; do
+        [ "$name" != "$key_job" ] || continue
         body=$(job_body "$wf" "$name")
         if grep -qF 'AI_KEY_POOL' <<<"$body" ||
             grep -qF 'AI_MAINTENANCE_PROMPT' <<<"$body" ||
-            grep -qxE '[[:space:]]*uses: \./_ai-maintenance/\.github/actions/ai-maintenance' <<<"$body"; then
+            grep -qxE '[[:space:]]*(- )?uses: \./_ai-maintenance/\.github/actions/ai-maintenance' <<<"$body"; then
             fail "$wf: $name never sees keys or runs the agent"
             write_clean=false
         fi
     done
-    [ "$write_clean" != true ] || ok "$wf: write jobs never see keys or run the agent"
-
-    if [ "$kind" = root ]; then
-        local publish_body extra_val
-        publish_body=$(job_body "$wf" publish)
-        extra_val=$(sed -n 's/^  EXTRA_PROTECTED_PATHS:[[:space:]]*//p' "$wf" | head -n 1)
-        # shellcheck disable=SC2016 # literal GitHub Actions expression
-        if grep -qF 'template/.github/workflows/' <<<"$extra_val" &&
-            grep -qF 'extra-protected-paths: ${{ env.EXTRA_PROTECTED_PATHS }}' <<<"$maintain" &&
-            grep -qF 'extra-protected-paths: ${{ env.EXTRA_PROTECTED_PATHS }}' <<<"$publish_body" &&
-            bash -c '. "$1"; AI_EXTRA_PROTECTED_PATHS=$2; ai_protected_path ".github/workflows/ci.yml" && ai_protected_path "template/.github/workflows/ci.yml"' \
-                _ .github/actions/ai-maintenance/lib.sh "$extra_val"; then
-            ok "$wf: protects template/.github/workflows/ in maintain and publish"
-        else
-            fail "$wf: protects template/.github/workflows/ in maintain and publish"
-        fi
-    fi
+    [ "$write_clean" != true ] || ok "$wf: the other jobs never see keys or run the agent"
 
     local checkout_ok=true
     for name in "${jobs[@]}"; do
@@ -211,12 +161,93 @@ check_workflow() {
     fi
 }
 
+check_workflow() {
+    local wf=$1 kind=$2
+    check_isolation "$wf" maintain watch maintain publish follow-up
+
+    local watch follow
+    watch=$(job_body "$wf" watch)
+    follow=$(job_body "$wf" follow-up)
+    # shellcheck disable=SC2016 # literal GitHub Actions expression
+    if grep -qx '      actions: read' <<<"$watch" &&
+        grep -qF 'run-id: ${{ inputs.state-run }}' <<<"$watch" &&
+        grep -qF 'state-run=' <<<"$follow" &&
+        ! grep -qF 'outputs.until' "$wf"; then
+        ok "$wf: review state travels as an artifact named by its run"
+    else
+        fail "$wf: review state travels as an artifact named by its run"
+    fi
+
+    # shellcheck disable=SC2016 # literal GitHub Actions expression
+    if grep -qF 'trusted-users: ${{ vars.AI_MAINTENANCE_TRUSTED_USERS }}' <<<"$watch" &&
+        grep -qF "trusted-roles: \${{ vars.AI_MAINTENANCE_TRUSTED_ROLES || 'admin,maintain' }}" <<<"$watch" &&
+        ! grep -qF 'trusted-associations' "$wf"; then
+        ok "$wf: watch configures explicit trusted-users/trusted-roles without author_association"
+    else
+        fail "$wf: watch configures explicit trusted-users/trusted-roles without author_association"
+    fi
+
+    local maintain
+    maintain=$(job_body "$wf" maintain)
+    if grep -qF "(github.event_name != 'schedule' || vars.AI_MAINTENANCE_SCHEDULE == 'true')" <<<"$maintain"; then
+        ok "$wf: scheduled runs are opt-in via AI_MAINTENANCE_SCHEDULE"
+    else
+        fail "$wf: scheduled runs are opt-in via AI_MAINTENANCE_SCHEDULE"
+    fi
+
+    if [ "$kind" = root ]; then
+        local publish_body extra_val
+        publish_body=$(job_body "$wf" publish)
+        extra_val=$(sed -n 's/^  EXTRA_PROTECTED_PATHS:[[:space:]]*//p' "$wf" | head -n 1)
+        # shellcheck disable=SC2016 # literal GitHub Actions expression
+        if grep -qF 'template/.github/workflows/' <<<"$extra_val" &&
+            grep -qF 'extra-protected-paths: ${{ env.EXTRA_PROTECTED_PATHS }}' <<<"$maintain" &&
+            grep -qF 'extra-protected-paths: ${{ env.EXTRA_PROTECTED_PATHS }}' <<<"$publish_body" &&
+            bash -c '. "$1"; AI_EXTRA_PROTECTED_PATHS=$2; ai_protected_path ".github/workflows/ci.yml" && ai_protected_path "template/.github/workflows/ci.yml"' \
+                _ .github/actions/ai-maintenance/lib.sh "$extra_val"; then
+            ok "$wf: protects template/.github/workflows/ in maintain and publish"
+        else
+            fail "$wf: protects template/.github/workflows/ in maintain and publish"
+        fi
+    fi
+}
+
+check_review_workflow() {
+    local wf=$1
+    check_isolation "$wf" review request review publish
+
+    local request review
+    request=$(job_body "$wf" request)
+    review=$(job_body "$wf" review)
+    # shellcheck disable=SC2016 # literal GitHub Actions expression
+    if grep -qF 'trusted-users: ${{ vars.AI_MAINTENANCE_TRUSTED_USERS }}' <<<"$request" &&
+        grep -qF "trusted-roles: \${{ vars.AI_MAINTENANCE_TRUSTED_ROLES || 'admin,maintain' }}" <<<"$request" &&
+        grep -qxF "    if: needs.request.outputs.status == 'accepted'" <<<"$review" &&
+        grep -qF 'ref: ${{ needs.request.outputs.head-sha }}' <<<"$review"; then
+        ok "$wf: the agent runs only for accepted requests, on the commit they were accepted for"
+    else
+        fail "$wf: the agent runs only for accepted requests, on the commit they were accepted for"
+    fi
+}
+
+check_setup() { # FILE KIND
+    if bash -n "$1" && grep -qF 'rustup' "$1" && grep -qF 'cargo-llvm-cov' "$1" &&
+        { [ "$2" != root ] || grep -qF 'cargo-generate' "$1"; }; then
+        ok "$1: installs required repository tools"
+    else
+        fail "$1: installs required repository tools"
+    fi
+}
+
 # --- 2b. No deprecated Node 20 GitHub Actions --------------------------------
 check_node24_actions() {
     local files=(
         .github/workflows/ai-maintenance.yml
         template/.github/workflows/ai-maintenance.yml
+        .github/workflows/ai-review.yml
+        template/.github/workflows/ai-review.yml
         .github/actions/ai-maintenance/action.yml
+        .github/actions/ai-maintenance/review/action.yml
         .github/actions/ai-maintenance/publish/action.yml
         .github/actions/ai-maintenance/watch/action.yml
     )
@@ -241,6 +272,10 @@ check_node24_actions() {
 check_action_sync
 check_workflow .github/workflows/ai-maintenance.yml root
 check_workflow template/.github/workflows/ai-maintenance.yml template
+check_review_workflow .github/workflows/ai-review.yml
+check_review_workflow template/.github/workflows/ai-review.yml
+check_setup .github/ai-maintenance-setup.sh root
+check_setup template/.github/ai-maintenance-setup.sh template
 check_node24_actions
 
 # --- 3. Action offline self-test ---------------------------------------------

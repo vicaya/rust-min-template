@@ -74,24 +74,10 @@ fi
 trusted_users=${TRUSTED_USERS:-}
 trusted_roles=${TRUSTED_ROLES:-admin,maintain}
 bots=${TRUSTED_BOTS:-}
-jq -nc --arg s "$trusted_users" \
-    '$s | split(",") | map(gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(length > 0)) | unique' \
-    >"$work/trusted-users.json"
-jq -nc --arg s "$bots" \
-    '$s | split(",") | map(gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(length > 0)) | unique' \
-    >"$work/trusted-bots.json"
-jq -nc --arg s "$trusted_roles" \
-    '$s | split(",") | map(gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(length > 0)) | unique' \
-    >"$work/trusted-roles.json"
-bad_role=$(jq -r 'first(.[] | select(. == "none" or . == "read" or . == "pull" or . == "triage")) // empty' "$work/trusted-roles.json")
-if [ -n "$bad_role" ]; then
-    ai_log "TRUSTED_ROLES: '$bad_role' is not a write/maintain/admin role"
-    exit 2
-fi
-if [ "$(jq length "$work/trusted-users.json")" -eq 0 ] && [ "$(jq length "$work/trusted-roles.json")" -eq 0 ]; then
-    ai_log "TRUSTED_ROLES must not be empty when TRUSTED_USERS is unset"
-    exit 2
-fi
+ai_csv_json "$trusted_users" >"$work/trusted-users.json"
+ai_csv_json "$bots" >"$work/trusted-bots.json"
+roles=$(ai_csv_json "$trusted_roles")
+ai_check_trust "$(cat "$work/trusted-users.json")" "$roles" || exit 2
 # Marks the workflow's own comments, which are never feedback.
 MARKER='<!-- ai-maintenance -->'
 # Every item has a key "<kind><id>" (kind r, c or i: review, inline
@@ -166,30 +152,15 @@ resolve_trusted() {
         | .[]' "$work/raw.json" >"$work/candidates"
     : >"$work/verified"
     : >"$work/failed"
-    local login enc perm_json
+    local login
     while IFS= read -r login; do
         [ -n "$login" ] || continue
-        # Bots are trusted only via TRUSTED_BOTS; skip dot segments and
-        # URL-encode the login as a single path segment so Enterprise Managed
-        # User logins (with "_") and other valid handles reach GitHub safely.
-        if [[ $login == *"[bot]" ]] || [ "$login" = "." ] || [ "$login" = ".." ]; then
-            continue
-        fi
-        enc=$(jq -rn --arg s "$login" '$s | @uri')
-        if ! perm_json=$(gh api "repos/$repo/collaborators/$enc/permission" \
-            --jq 'if type == "object" and (.permission | type == "string") then {permission: (.permission | ascii_downcase), role_name: (.role_name // "" | tostring | ascii_downcase)} else error("unexpected response") end' \
-            2>/dev/null) || ! jq -e 'type == "object" and (.permission | type == "string")' <<<"$perm_json" >/dev/null 2>&1; then
+        # Bots are trusted only via TRUSTED_BOTS.
+        if ai_login_has_role "$repo" "$login" "$roles"; then
+            printf '%s\n' "$login" >>"$work/verified"
+        elif [ $? -eq 2 ]; then
             ai_log "could not verify repository permission for @$login; ignoring their feedback"
             printf '%s\n' "$login" >>"$work/failed"
-            continue
-        fi
-        if jq -e --slurpfile roles "$work/trusted-roles.json" '
-            $roles[0] as $r | .role_name as $rn | .permission as $p
-            | ($p == "admin" or $p == "write")
-              and (($rn != "" and any($r[]; . == $rn))
-                   or ($p == "admin" and any($r[]; . == "admin")))
-        ' <<<"$perm_json" >/dev/null 2>&1; then
-            printf '%s\n' "$login" >>"$work/verified"
         fi
     done <"$work/candidates"
     jq -Rn --slurpfile b "$work/trusted-bots.json" '[inputs | select(length > 0)] + $b[0] | unique' \
@@ -207,13 +178,16 @@ collect() {
     jq -n --slurpfile r "$work/r.jsonl" --slurpfile c "$work/c.jsonl" --slurpfile i "$work/i.jsonl" \
         --arg marker "$MARKER" '
         def mine: (.body // "") | contains($marker);
+        # A "/review <model-key>" comment asks ai-review.yml for a review;
+        # it is not feedback itself.
+        def command: (.body // "") | test("^/review(\\s|$)"; "i");
         def pad: tostring | ([range(20 - length)] | map("0") | join("")) + .;
         def item($code; $kind): . + {kind: $kind, author: .login, body: (.body // ""),
             key: "\($code)\(.id)", cursor: "\(.at // "")#\($code)-\(.id | pad)"};
         [ ($r[] | select(.state != "PENDING" and (.state == "CHANGES_REQUESTED" or ((.body // "") | length) > 0))
                 | item("r"; "review (\(.state | ascii_downcase | gsub("_"; " ")))") | .path = null | .line = null),
           ($c[] | item("c"; "inline comment")),
-          ($i[] | item("i"; "comment") | .path = null | .line = null)
+          ($i[] | select(command | not) | item("i"; "comment") | .path = null | .line = null)
         ] | map(select(mine | not)) | sort_by(.cursor)' >"$work/raw.json"
     resolve_trusted
     jq --slurpfile t "$work/trusted.json" '

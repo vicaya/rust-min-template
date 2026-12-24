@@ -1,0 +1,68 @@
+name: AI maintenance (review request)
+description: >-
+  Checks a "/review <model-key>" pull request comment (who asked, the
+  pull request's state and origin) and uploads the prompt part that names the
+  pull request. Runs no agent and needs no API keys.
+
+inputs:
+  pr:
+    description: Pull request number.
+    required: true
+  comment-id:
+    description: The comment's ID.
+    required: true
+  comment-author:
+    description: The comment author's login.
+    required: true
+  comment-body:
+    description: The comment's text; its first line must be "/review <model-key>".
+    required: true
+  github-token:
+    description: "Token with pull-requests: write, to react to the comment and reply."
+    default: ${{ github.token }}
+  trusted-users:
+    description: Comma-separated allowlist of logins that may ask for a review; when set, only these may.
+    default: ""
+  trusted-roles:
+    description: Repository roles that may, verified live via GitHub's collaborator permission API when trusted-users is empty.
+    default: admin,maintain
+  allow-forks:
+    description: '"true" also reviews pull requests from forks.'
+    default: "false"
+  request-artifact:
+    description: Name of the artifact holding the prompt part (request.md).
+    default: ai-review-request
+
+outputs:
+  status:
+    description: accepted, rejected (with a reply) or ignored.
+    value: ${{ steps.request.outputs.status }}
+  model-key:
+    description: The requested provider.
+    value: ${{ steps.request.outputs.model-key }}
+  head-sha:
+    description: The commit to review.
+    value: ${{ steps.request.outputs.head-sha }}
+
+runs:
+  using: composite
+  steps:
+    - id: request
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR: ${{ inputs.pr }}
+        COMMENT_ID: ${{ inputs.comment-id }}
+        COMMENT_AUTHOR: ${{ inputs.comment-author }}
+        COMMENT_BODY: ${{ inputs.comment-body }}
+        TRUSTED_USERS: ${{ inputs.trusted-users }}
+        TRUSTED_ROLES: ${{ inputs.trusted-roles }}
+        ALLOW_FORKS: ${{ inputs.allow-forks }}
+      run: '"$GITHUB_ACTION_PATH/../review.sh"'
+
+    - if: steps.request.outputs.status == 'accepted'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.request-artifact }}
+        path: ${{ steps.request.outputs.request-file }}
+        retention-days: 7

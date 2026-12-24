@@ -20,8 +20,9 @@
 # in a job that has write access but no keys and runs no agent, using the
 # action scripts from this workflow's own commit, never the pull request's.
 #
-# Portable: copy this file and .github/actions/ai-maintenance/ into another
-# repository, set the secrets, and adapt the "Repository setup" steps.
+# Portable: copy this file, .github/ai-maintenance-setup.sh and
+# .github/actions/ai-maintenance/ into another repository, set the secrets,
+# and adapt the setup script.
 name: AI maintenance
 
 on:
@@ -167,30 +168,11 @@ jobs:
           private-instructions: ${{ vars.AI_MAINTENANCE_PRIVATE_INSTRUCTIONS || 'false' }}
           working-directory: work
           # --- Repository setup: what the agent needs to build and test,
-          # installed into its container image (as root, in a throwaway
-          # copy of the checkout; the agent itself cannot install anything).
-          # Adapt this when copying the workflow to another repository.
+          # installed into its container image. The script is shared with
+          # ai-review.yml; adapt it when copying the workflow to another
+          # repository.
           container-image: ubuntu:24.04
-          container-setup: |
-            apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends build-essential curl >/dev/null
-            export RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo
-            curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/rustup-init \
-              "https://static.rust-lang.org/rustup/dist/$(uname -m)-unknown-linux-gnu/rustup-init"
-            chmod +x /tmp/rustup-init
-            /tmp/rustup-init -y -q --no-modify-path --profile minimal --default-toolchain stable
-            rm /tmp/rustup-init
-            /opt/rust/cargo/bin/rustup component add --toolchain stable rustfmt clippy llvm-tools-preview
-            curl --proto '=https' --tlsv1.2 -fsSL \
-              "https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-$(uname -m)-unknown-linux-gnu.tar.gz" \
-              | tar -xz -C /opt/rust/cargo/bin
-            cg_ver=v0.26.0
-            curl --proto '=https' --tlsv1.2 -fsSL \
-              "https://github.com/cargo-generate/cargo-generate/releases/download/${cg_ver}/cargo-generate-${cg_ver}-$(uname -m)-unknown-linux-gnu.tar.gz" \
-              | tar -xz -C /opt/rust/cargo/bin cargo-generate
-            chmod -R a+rwX /opt/rust
-            printf '%s\n' RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo \
-              USER=agent 'PATH=/opt/rust/cargo/bin:$PATH' >>/etc/ai-maintenance/env
+          container-setup-file: ${{ github.workspace }}/_ai-maintenance/.github/ai-maintenance-setup.sh
           # --- End of repository setup.
           branch-prefix: ${{ env.BRANCH_PREFIX }}
           extra-protected-paths: ${{ env.EXTRA_PROTECTED_PATHS }}

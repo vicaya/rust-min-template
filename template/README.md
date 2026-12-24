@@ -46,8 +46,10 @@ An optional nightly AI maintenance workflow
 (`.github/workflows/ai-maintenance.yml`, `.github/actions/ai-maintenance/`)
 runs a coding agent in per-attempt containers using an ordered key pool,
 opens pull requests from a separate keyless job, and follows up on trusted
-review feedback. See `.github/actions/ai-maintenance/README.md` for secrets
-and setup.
+review feedback. With the same key pool, a trusted user's
+`/review <model-key>` comment (such as `/review claude`) on a pull request
+gets it reviewed by that provider (`.github/workflows/ai-review.yml`). See
+`.github/actions/ai-maintenance/README.md` for secrets and setup.
 
 ## License
 
