@@ -162,6 +162,20 @@ chmod +x "$tmp/remote.git/hooks/update"
 publish main "$tmp/other.json"
 check "a competing publication during the push is retried" says "attempt 2"
 
+# The same, with the message that newer versions of Git give for it. The hook
+# prints it, so this doesn't depend on the version installed here.
+setup main
+publish main
+cat > "$tmp/remote.git/hooks/update" <<HOOK
+#!/bin/sh
+rm -f "$tmp/remote.git/hooks/update"
+echo "incorrect old value provided" >&2
+exit 1
+HOOK
+chmod +x "$tmp/remote.git/hooks/update"
+publish main "$tmp/other.json"
+check "newer Git's message for that is retried too" says "attempt 2"
+
 # Any other rejection is reported at once, with its reason.
 setup main
 printf '#!/bin/sh\necho "badges is protected" >&2\nexit 1\n' > "$tmp/remote.git/hooks/pre-receive"

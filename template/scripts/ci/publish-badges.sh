@@ -87,7 +87,7 @@ if ! percent=$(jq -er '.data[0].totals.lines.percent
     echo "publish-badges: no usable line percentage in $summary_json" >&2
     exit 1
 fi
-percent=$(printf '%.1f' "$percent")
+percent=$(LC_ALL=C printf '%.1f' "$percent")
 if ! passed=$(sed -nE 's/^test result: ok\. ([0-9]+) passed.*/\1/p' "$coverage_log" \
     | awk '{s += $1} END {if (NR == 0) exit 1; print s}'); then
     echo "publish-badges: no test results in $coverage_log" >&2
@@ -177,9 +177,10 @@ while :; do
     fi
     # Only losing a race is worth another attempt. Git reports it as
     # "[rejected]" when the remote had already moved, and as "cannot lock
-    # ref" when it moved during the push. Anything else, such as a missing
-    # permission or a protected branch, would fail again.
-    if ! grep -qE '\[rejected\]|cannot lock ref' "$work.push"; then
+    # ref" or, since 2.51, "incorrect old value provided" when it moved
+    # during the push. Anything else, such as a missing permission or a
+    # protected branch, would fail again.
+    if ! grep -qE '\[rejected\]|cannot lock ref|incorrect old value provided' "$work.push"; then
         echo "publish-badges: push to $remote/$badges_branch failed:" >&2
         cat "$work.push" >&2
         exit 1
