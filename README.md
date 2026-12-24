@@ -23,13 +23,13 @@ placeholders, so use `cargo generate` instead.
 ## What you get
 
 - `Cargo.toml` for a library crate (edition 2024, `rust-version = "1.100.1"`,
-  no dependencies).
+  no dependencies), with a committed `Cargo.lock` that CI builds with.
 - `src/lib.rs` with `#![forbid(unsafe_code)]`, the README as crate docs, and a
   smoke test.
 - GitHub Actions CI: `rustfmt`, `clippy -D warnings`, tests, doctests and
   `rustdoc -D warnings` on both x86_64 and aarch64 Linux
   (`ubuntu-24.04-arm`), a line coverage gate, and a `cargo check` on the
-  declared minimum Rust version.
+  declared minimum Rust version. Third-party actions are pinned to commits.
 - Docs-only changes skip the build and test jobs. When a pull request or
   push changes only Markdown files and `LICENSE` files
   (`scripts/ci/docs-only.sh`), CI runs just the doctests and rustdoc, which
@@ -45,7 +45,8 @@ placeholders, so use `cargo generate` instead.
   through `github.com/<owner>/<repo>/raw/...`. They need no external service
   and render in private repositories too. The publishing job checks that
   GitHub serves them from the rendered README, and a docs-only push to
-  `main`, which publishes nothing, runs the same check.
+  `main`, which publishes nothing, runs the same check. CI tests the badge
+  scripts on pull requests too (`scripts/ci/test-badges.sh`).
 - `AGENTS.md` with the pull request branch naming convention for coding
   agents: `<agent-name>/<name-describing-the-task>`, e.g. `claude/...`.
 - Project-level Claude Code subagent definitions under `.claude/agents/`

@@ -40,7 +40,9 @@ and stored as SVG files on the `badges` branch
 need no external service and render in a private repository too. The job
 that publishes them checks that GitHub serves them as images from the
 rendered README (`scripts/ci/verify-badges-render.sh`), and a docs-only push
-to `main`, which publishes nothing, runs the same check.
+to `main`, which publishes nothing, runs the same check. Pull requests publish
+nothing either, so `scripts/ci/test-badges.sh` tests the badge scripts against
+a local repository.
 
 An optional nightly AI maintenance workflow
 (`.github/workflows/ai-maintenance.yml`, `.github/actions/ai-maintenance/`)

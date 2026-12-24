@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "A minimal Rust crate."
 readme = "README.md"
-license-file = "LICENSE"
+license = "FSL-1.1-ALv2"
 rust-version = "1.100.1"
 
 [dependencies]

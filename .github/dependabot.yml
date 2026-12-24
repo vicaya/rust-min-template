@@ -1,6 +1,10 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # The second directory holds the workflows that generated projects start
+    # with. Their actions are pinned, so they need updates here too.
+    directories:
+      - /
+      - /template/.github/workflows
     schedule:
       interval: weekly
