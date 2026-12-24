@@ -1,0 +1,19 @@
+name: Install Rust
+description: Installs a Rust toolchain with rustup and makes it the default.
+inputs:
+  toolchain:
+    description: Toolchain name, such as `stable` or a version.
+    default: stable
+  components:
+    description: Comma-separated rustup components to add.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        COMPONENTS: ${{ inputs.components }}
+      run: |
+        rustup toolchain install "$TOOLCHAIN" --profile minimal ${COMPONENTS:+--component "$COMPONENTS"}
+        rustup default "$TOOLCHAIN"

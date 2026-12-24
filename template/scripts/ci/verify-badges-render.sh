@@ -20,9 +20,13 @@
 set -eu
 repo=${1:?owner/repo}
 branch=${2:?branch}
-html=$(curl -sS -f -H "Authorization: Bearer ${GH_TOKEN:?}" \
+# A branch name can hold characters that mean something in a URL, such as
+# `#`. As a query value all of it is encoded; as a path, `/` is kept.
+ref=$(jq -nr --arg branch "$branch" '$branch | @uri')
+path=$(jq -nr --arg branch "$branch" '$branch | split("/") | map(@uri) | join("/")')
+html=$(curl -sS -f -H "Authorization: token ${GH_TOKEN:?}" \
     -H "Accept: application/vnd.github.html+json" \
-    "https://api.github.com/repos/$repo/readme?ref=$branch")
+    "https://api.github.com/repos/$repo/readme?ref=$ref")
 urls=$(printf '%s' "$html" | grep -o '<img[^>]*>' | grep -E 'coverage\.svg|tests\.svg' \
     | sed -E 's/^<img[^>]*[[:space:]]src="([^"]*)".*/\1/' || true)
 if [ -z "$urls" ]; then
@@ -44,7 +48,7 @@ for url in $urls; do
             continue ;;
     esac
     file=${url##*/badges/main/}
-    raw="https://raw.githubusercontent.com/$repo/badges/$branch/$file"
+    raw="https://raw.githubusercontent.com/$repo/badges/$path/$file"
     headers=$(curl -sS -o /dev/null -D - -L -H "Authorization: token ${GH_TOKEN}" "$raw" | tr -d '\r' || true)
     code=$(printf '%s' "$headers" | grep -i '^HTTP/' | tail -1 | awk '{print $2}')
     ctype=$(printf '%s' "$headers" | grep -i '^content-type:' | tail -1 | cut -d' ' -f2-)

@@ -28,7 +28,7 @@ jobs:
     outputs:
       code: ${{ steps.classify.outputs.code }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # A pull request is checked out as its merge commit, whose first
           # parent is the tip of the base branch.
@@ -66,16 +66,15 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install stable Rust
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustup component add --toolchain stable rustfmt clippy
+        uses: ./template/.github/actions/rust
+        with:
+          components: rustfmt,clippy
 
       - name: Install cargo-generate
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-generate
 
@@ -87,19 +86,19 @@ jobs:
 
       - name: Lint
         working-directory: ${{ env.PROJECT_DIR }}
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Run tests
         working-directory: ${{ env.PROJECT_DIR }}
-        run: cargo test --all-targets --all-features
+        run: cargo test --locked --all-targets --all-features
 
       - name: Run doctests
         working-directory: ${{ env.PROJECT_DIR }}
-        run: cargo test --doc --all-features
+        run: cargo test --locked --doc --all-features
 
       - name: Build docs
         working-directory: ${{ env.PROJECT_DIR }}
-        run: cargo doc --no-deps --all-features
+        run: cargo doc --locked --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -114,15 +113,13 @@ jobs:
     if: needs.changes.outputs.code == 'false'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install stable Rust
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+        uses: ./template/.github/actions/rust
 
       - name: Install cargo-generate
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-generate
 
@@ -130,11 +127,11 @@ jobs:
 
       - name: Run doctests
         working-directory: ${{ env.PROJECT_DIR }}
-        run: cargo test --doc --all-features
+        run: cargo test --locked --doc --all-features
 
       - name: Build docs
         working-directory: ${{ env.PROJECT_DIR }}
-        run: cargo doc --no-deps --all-features
+        run: cargo doc --locked --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -157,18 +154,17 @@ jobs:
     outputs:
       report: ${{ steps.report.outputs.complete }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install stable Rust
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustup component add --toolchain stable llvm-tools-preview
+        uses: ./template/.github/actions/rust
+        with:
+          components: llvm-tools-preview
 
       - name: Install cargo-generate and cargo-llvm-cov
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-generate,cargo-llvm-cov@0.9.2
 
@@ -179,7 +175,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/coverage"
-          cargo coverage --json --summary-only --output-path "$RUNNER_TEMP/coverage/coverage.json" 2>&1 \
+          cargo coverage --locked --json --summary-only --output-path "$RUNNER_TEMP/coverage/coverage.json" 2>&1 \
             | tee "$RUNNER_TEMP/coverage/coverage.log"
 
       - name: Coverage summary
@@ -189,7 +185,7 @@ jobs:
 
       - name: Upload coverage reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage
           path: ${{ runner.temp }}/coverage/
@@ -207,6 +203,20 @@ jobs:
             echo complete=true >> "$GITHUB_OUTPUT"
           fi
 
+  # Tests the badge scripts the template ships against a local repository. A
+  # pull request doesn't publish badges, so nothing else runs those scripts
+  # before merge.
+  scripts:
+    name: CI scripts
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test the badge scripts
+        run: sh template/scripts/ci/test-badges.sh
+
   # Runs the AI maintenance action's offline self-test and checks the
   # workflow isolation invariants on both the root and template workflows.
   ai-maintenance:
@@ -215,7 +225,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -227,7 +237,7 @@ jobs:
   ci-passed:
     name: CI passed
     if: always()
-    needs: [changes, generate, docs, coverage, ai-maintenance]
+    needs: [changes, generate, docs, coverage, scripts, ai-maintenance]
     runs-on: ubuntu-24.04
     steps:
       - name: Check job results
@@ -260,9 +270,9 @@ jobs:
       group: badges-${{ github.ref_name }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage
           path: ${{ runner.temp }}/coverage
