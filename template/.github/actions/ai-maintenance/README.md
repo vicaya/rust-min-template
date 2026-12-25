@@ -402,7 +402,9 @@ with the ID token, and an Anthropic one after at most twice the ID token's
 remaining life, whatever the federation rule's `token_lifetime_seconds` says.
 So the runner replaces the credential at half its life while the attempt runs,
 and the CLI reads the new one from a file. The lifetime the Anthropic Console
-fills in (600 seconds) and the API's default (3600) both work.
+fills in (600 seconds) and the API's default (3600) both work. Keep it at 600
+or more: a shorter one is untested, and can make Claude Code exchange an ID
+token again before the runner has replaced it, which Anthropic refuses.
 
 When a provider refuses the exchange, its reason is in the log and the next
 entry is tried. Anthropic gives the actual reason only in its Console's
