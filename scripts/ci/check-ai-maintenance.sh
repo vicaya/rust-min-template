@@ -239,8 +239,8 @@ check_setup() { # FILE KIND
     fi
 }
 
-# --- 2b. No deprecated Node 20 GitHub Actions --------------------------------
-check_node24_actions() {
+# --- 2b. Pinned GitHub Actions, none on deprecated Node 20 -------------------
+check_actions() {
     local files=(
         .github/workflows/ai-maintenance.yml
         template/.github/workflows/ai-maintenance.yml
@@ -251,8 +251,17 @@ check_node24_actions() {
         .github/actions/ai-maintenance/publish/action.yml
         .github/actions/ai-maintenance/watch/action.yml
     )
-    local stale
-    stale=$(grep -nE 'uses:[[:space:]]+actions/(checkout|setup-node|upload-artifact|download-artifact)@v[0-6]([^0-9]|$)' "${files[@]}" || true)
+    local refs unpinned stale
+    # Every action from another repository, by full commit SHA with its
+    # version as a comment (Dependabot updates both).
+    refs=$(grep -nE '^[[:space:]]*(- )?uses:' "${files[@]}" | grep -vE 'uses:[[:space:]]+\./' || true)
+    unpinned=$(grep -vE '@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$refs" || true)
+    if [ -n "$refs" ] && [ -z "$unpinned" ]; then
+        ok "pins: every external action is pinned to a commit SHA"
+    else
+        fail "pins: every external action is pinned to a commit SHA" "$unpinned"
+    fi
+    stale=$(grep -E 'actions/(checkout|setup-node|upload-artifact|download-artifact)@.* # v[0-6]\.' <<<"$refs" || true)
     if [ -z "$stale" ]; then
         ok "node24: no workflow or action uses Node 20 actions/* majors"
     else
@@ -261,7 +270,7 @@ check_node24_actions() {
 
     # actions/setup-node@v7 defaults package-manager-cache to true; the agent
     # job must neither restore nor save any cache.
-    if grep -qE 'uses:[[:space:]]+actions/setup-node@v7' .github/actions/ai-maintenance/action.yml &&
+    if grep -qE 'uses:[[:space:]]+actions/setup-node@[0-9a-f]{40} # v7\.' .github/actions/ai-maintenance/action.yml &&
         grep -qE 'package-manager-cache:[[:space:]]*false' .github/actions/ai-maintenance/action.yml; then
         ok "node24: setup-node@v7 disables package-manager-cache in action.yml"
     else
@@ -276,7 +285,7 @@ check_review_workflow .github/workflows/ai-review.yml
 check_review_workflow template/.github/workflows/ai-review.yml
 check_setup .github/ai-maintenance-setup.sh root
 check_setup template/.github/ai-maintenance-setup.sh template
-check_node24_actions
+check_actions
 
 # --- 3. Action offline self-test ---------------------------------------------
 selftest_out=$(mktemp)

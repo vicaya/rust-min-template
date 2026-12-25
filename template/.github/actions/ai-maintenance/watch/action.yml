@@ -87,7 +87,7 @@ runs:
       run: '"$GITHUB_ACTION_PATH/../watch.sh"'
 
     - if: steps.watch.outputs.status == 'feedback'
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.feedback-artifact }}
         path: ${{ steps.watch.outputs.feedback-file }}
@@ -96,7 +96,7 @@ runs:
     # The state grows with every item handed over: it travels to the next
     # round as an artifact of this run, not as a workflow input.
     - if: steps.watch.outputs.status == 'feedback'
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.state-artifact }}
         path: ${{ steps.watch.outputs.state-file }}

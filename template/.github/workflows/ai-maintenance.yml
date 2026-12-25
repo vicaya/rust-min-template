@@ -87,7 +87,7 @@ jobs:
       status: ${{ steps.watch.outputs.status }}
       head-ref: ${{ steps.watch.outputs.head-ref }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ${{ env.ACTION_DIR }}
           sparse-checkout: .github/actions/ai-maintenance
@@ -95,7 +95,7 @@ jobs:
       # Later rounds continue from the state the previous round's watch
       # left as an artifact of its run.
       - if: inputs.state-run != ''
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ai-maintenance-watch-state
           path: ${{ runner.temp }}/ai-watch-state
@@ -132,19 +132,21 @@ jobs:
     outputs:
       status: ${{ steps.agent.outputs.status }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ${{ env.ACTION_DIR }}
+          # Cone mode (the default) also checks out the files directly in
+          # .github/, ai-maintenance-setup.sh among them.
           sparse-checkout: .github/actions/ai-maintenance
           persist-credentials: false
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: work
           ref: ${{ inputs.mode == 'review' && needs.watch.outputs.head-ref || '' }}
           fetch-depth: 0
           persist-credentials: false
       - if: inputs.mode == 'review'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ai-maintenance-feedback
           path: ${{ runner.temp }}/ai-feedback
@@ -194,12 +196,12 @@ jobs:
       pr-number: ${{ steps.publish.outputs.pr-number }}
       published-at: ${{ steps.publish.outputs.published-at }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ${{ env.ACTION_DIR }}
           sparse-checkout: .github/actions/ai-maintenance
           persist-credentials: false
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: work
           ref: ${{ inputs.mode == 'review' && needs.watch.outputs.head-ref || '' }}

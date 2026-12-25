@@ -129,7 +129,7 @@ runs:
   using: composite
   steps:
     - if: inputs.node-version != ''
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ inputs.node-version }}
         package-manager-cache: false
@@ -170,7 +170,7 @@ runs:
       run: '"$GITHUB_ACTION_PATH/run.sh"'
 
     - if: contains(fromJSON('["changed", "unchanged", "reviewed"]'), steps.run.outputs.status)
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.result-artifact }}
         path: ${{ steps.run.outputs.result-dir }}
@@ -178,7 +178,7 @@ runs:
 
     # Why a review failed, for the job that comments on the pull request.
     - if: always() && inputs.task == 'review' && steps.run.outcome == 'failure'
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.result-artifact }}-failure
         path: ${{ runner.temp }}/ai-review-failure/failure.md
@@ -186,7 +186,7 @@ runs:
         retention-days: 7
 
     - if: always() && steps.run.outputs.logs-dir != ''
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.result-artifact }}-logs
         path: ${{ steps.run.outputs.logs-dir }}
