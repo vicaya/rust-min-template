@@ -387,7 +387,7 @@ To set it up:
 2. Restrict which tokens it accepts. Match the repository **and** the default
    branch, as in the `sub` claim `repo:OWNER/REPO:ref:refs/heads/main`, which
    both workflows have there. In a repository created (or renamed or
-   transferred) after July 15, 2026, that claim
+   transferred) after July 15, 2026, or that has opted in, that claim
    [includes IDs](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims):
    `repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main`. `workflow_ref` can
    narrow it to one workflow file. A rule for the repository alone would accept a workflow that anyone

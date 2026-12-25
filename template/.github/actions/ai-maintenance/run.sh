@@ -401,7 +401,8 @@ cleanup() {
 # Every short-lived token of the run, one per line (federation.sh).
 tokens_file=$state/tokens
 (umask 077 && : >"$tokens_file") || exit 2
-# withhold_tokens: from now on those tokens are withheld like the keys.
+# withhold_tokens: from now on those tokens are withheld like the keys, and
+# masked by the runner (which must not have its commands suspended).
 withhold_tokens() {
     local tokens forms
     [ -s "$tokens_file" ] || return 0
@@ -412,6 +413,7 @@ withhold_tokens() {
         ai_string_array "$keys" && ai_string_array "$secrets" &&
         (umask 077 && printf '%s' "$secrets" >"$secrets_file"); } ||
         { ai_log "could not list the short-lived tokens to withhold"; out status failed; exit 1; }
+    [ "${GITHUB_ACTIONS:-}" != true ] || sed 's/^/::add-mask::/' "$tokens_file"
 }
 # One tools directory per provider, created by this run.
 tools_root=$state/tools
@@ -680,9 +682,6 @@ while IFS=$'\t' read -r entry keyidx provider; do
             continue
         fi
         withhold_tokens
-        if [ "${GITHUB_ACTIONS:-}" = true ]; then
-            while IFS= read -r k; do printf '::add-mask::%s\n' "$k"; done <"$tokens_file"
-        fi
         attempt_key=$ai_fed_token show=(mask_tokens)
         credential_args=(-e "AI_CREDENTIAL_FILE=$dir/credential/token" -v "$dir/credential:$dir/credential:ro")
         if [ "$(adapter_var "$adapter" PROVIDER_CREDENTIAL_RELOAD)" = true ]; then

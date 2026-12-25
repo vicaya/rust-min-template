@@ -1490,7 +1490,8 @@ case " $* " in
         printf '{"value":"%s"}\n200' "$jwt"
         ;;
     *)
-        body=$(cat) url=${*: -1}
+        cat >"$FAKE_FED_DIR/body" # as sent, to the byte
+        body=$(cat "$FAKE_FED_DIR/body") url=${*: -1}
         printf '%s %s\n' "$url" "$body" >>"$FAKE_FED_DIR/exchanges"
         jwt=$(grep -oE '[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.idsig[0-9]+' <<<"$body")
         if [ "${FAKE_FED_DOWN:-0}" -ge "$(wc -l <"$FAKE_FED_DIR/exchanges")" ]; then printf 'busy\n503'; exit; fi
@@ -1561,10 +1562,14 @@ check "federation: openrouter exchanges form-encoded, and keeps the model's vend
     [ "$(sed "s/subject_token=[^&]*/subject_token=T/" <<<"$body")" = \
       "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&subject_token=T&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Ajwt&federation_policy_id=pol%2F1" ] &&
     grep -qx openrouter "$2/attempt-1/out/pi.args" && grep -qx openai/gpt-5.4 "$2/attempt-1/out/pi.args"' _ "$rc" "$state" "$fed"
+check "federation: ... with nothing after the last field, which a line end would become part of" bash -c \
+    '[ -s "$1" ] && [ "$(tail -c 1 "$1")" = 1 ] && [ "$(wc -l <"$1")" = 0 ]' _ "$fed/body"
 check "federation: a credential is replaced while the attempt runs, each time for a fresh ID token" bash -c '
     [ "$(grep -oE "short-lived-[0-9]+" "$1/attempt-1/attempt.log" | sort -u | wc -l)" = 3 ] &&
     [ -z "$(sort "$2/id-tokens" | uniq -d)" ] && ! grep -q "could not refresh" "$3"' _ "$state" "$fed" "$tmp/fedrouter/log"
 check "federation: ... the replacements are withheld too, the console included" fed_withheld fedrouter
+check "federation: ... and masked by the runner once the attempt is over" bash -c '
+    while IFS= read -r t; do grep -qxF "::add-mask::$t" "$2" || exit 1; done <"$1"' _ "$fed/id-tokens" "$tmp/fedrouter/log"
 check "federation: ... and the text around them stays" bash -c '
     grep -q "^then \*\*\*$" "$1" && grep -q "^then \*\*\*$" "$2/logs/attempt-1/attempt.log"' _ "$tmp/fedrouter/log" "$state"
 sleep 2

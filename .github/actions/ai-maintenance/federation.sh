@@ -109,7 +109,8 @@ ai_fed_exchange() {
                  | to_entries | map("\(.key)=\(.value | @uri)") | join("&")')
             ;;
     esac
-    ai_fed_request -H "Content-Type: $type" -H 'Accept: application/json' --data-binary @- "$url" <<<"$body" || {
+    # Not <<<, which adds a line end: in a form, part of the last value.
+    ai_fed_request -H "Content-Type: $type" -H 'Accept: application/json' --data-binary @- "$url" < <(printf '%s' "$body") || {
         case "$ai_fed_status" in
             0 | 429 | 5??) ai_fed_error="$1 could not exchange the ID token: $ai_fed_error" ;;
             *) ai_fed_error="$1 refused the ID token: $ai_fed_error" ;;
