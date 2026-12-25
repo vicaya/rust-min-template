@@ -13,6 +13,8 @@
 # read-only token and runs the agent in a container with a single key; the
 # jobs that can write have no keys and run no agent. issue_comment runs this
 # file, and the action, from the default branch, never the pull request's.
+# A pool entry can hold federation settings in place of keys: the key job then
+# exchanges GitHub's ID token for a short-lived credential.
 name: AI review
 
 on:
@@ -69,6 +71,9 @@ jobs:
       cancel-in-progress: true
     permissions:
       contents: read
+      # GitHub's ID token, for the pool's federated entries (README, Short-lived
+      # credentials). It gives no write access to the repository.
+      id-token: write
     outputs:
       status: ${{ steps.agent.outputs.status }}
     steps:

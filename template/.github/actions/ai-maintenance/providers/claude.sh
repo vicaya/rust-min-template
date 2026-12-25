@@ -1,7 +1,9 @@
 # shellcheck shell=bash
 # Provider "claude": Claude Code CLI (`claude -p`) with an Anthropic API key.
 # Pool options: "model" ("<model> [effort]": --model, --effort), "base_url"
-# (ANTHROPIC_BASE_URL, for a gateway).
+# (ANTHROPIC_BASE_URL, for a gateway), "federation" (../federation.sh): a
+# short-lived access token, as ANTHROPIC_AUTH_TOKEN. The CLI reads it once,
+# so the federation rule's token lifetime should cover the attempt.
 # Version: CLAUDE_CODE_VERSION (npm @anthropic-ai/claude-code).
 
 # shellcheck disable=SC2034 # read by run.sh
@@ -10,6 +12,8 @@ PROVIDER_EXHAUSTED_REGEX='credit balance is too low|rate_limit_error|overloaded_
 PROVIDER_INSTALL_ENV='CLAUDE_CODE_VERSION'
 # shellcheck disable=SC2034 # read by run.sh
 PROVIDER_TRANSCRIPT=claude.jsonl
+# shellcheck disable=SC2034 # read by run.sh
+PROVIDER_FEDERATION=anthropic
 
 claude_dir() { printf '%s/claude' "$AI_TOOLS_DIR"; }
 
@@ -37,10 +41,12 @@ provider_run() {
     # account on the host). The JSON stream is kept for the log; a readable
     # trace goes to stdout.
     (
-        unset ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_BASE_URL \
+        unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_BASE_URL \
             CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX
         [ "${#extra[@]}" -eq 0 ] || export "${extra[@]}"
-        export ANTHROPIC_API_KEY="$key" CLAUDE_CONFIG_DIR="$AI_ATTEMPT_DIR/claude-config" \
+        # An access token goes in the Authorization header, a key in x-api-key.
+        if [ -n "${AI_CREDENTIAL_FILE:-}" ]; then export ANTHROPIC_AUTH_TOKEN="$key"; else export ANTHROPIC_API_KEY="$key"; fi
+        export CLAUDE_CONFIG_DIR="$AI_ATTEMPT_DIR/claude-config" \
             DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
         exec "$(claude_dir)/node_modules/.bin/claude" "${args[@]}" <"$prompt"
     ) |

@@ -3,7 +3,10 @@
 # (settings modelProvider=gemini + GEMINI_API_KEY, the documented headless
 # setup). Pool options: "model" ("<model> [effort]": --model, --effort; a
 # level the model does not offer falls back to the nearest one it does),
-# "base_url" (GOOGLE_GEMINI_BASE_URL).
+# "base_url" (GOOGLE_GEMINI_BASE_URL), "federation" (../federation.sh):
+# instead of the Gemini API, the models of the Google Cloud project
+# "project", through Application Default Credentials (AGY_ADC_AUTH) that
+# exchange the ID token in the attempt's credential file.
 #
 # Install: the platform manifest of Google's installer
 # (https://antigravity.google/cli/install.sh) names the latest build and
@@ -16,6 +19,10 @@ PROVIDER_EXHAUSTED_REGEX='"retryable":true|unavailable'
 PROVIDER_INSTALL_ENV='AGY_DOWNLOAD_URL AGY_SHA512 AGY_MANIFEST_BASE'
 # shellcheck disable=SC2034 # read by run.sh
 PROVIDER_TRANSCRIPT=agy.jsonl
+# shellcheck disable=SC2034 # read by run.sh
+PROVIDER_FEDERATION=google
+# shellcheck disable=SC2034 # read by run.sh
+PROVIDER_CREDENTIAL_RELOAD=true
 AGY_MANIFEST_BASE=${AGY_MANIFEST_BASE:-https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests}
 
 gemini_dir() { printf '%s/agy' "$AI_TOOLS_DIR"; }
@@ -72,6 +79,20 @@ provider_install() {
     chmod +x "$dir/agy"
 }
 
+# gemini_adc FILE < options: writes the credential configuration that has
+# Google's client libraries exchange the ID token in AI_CREDENTIAL_FILE,
+# reading it anew each time, for an access token (of the service account,
+# when one is set). It holds no secret.
+gemini_adc() {
+    mkdir -p "$(dirname "$1")" && jq --arg file "$AI_CREDENTIAL_FILE" '.federation
+        | {type: "external_account", audience: "//iam.googleapis.com/\(.workload_identity_provider)",
+           subject_token_type: "urn:ietf:params:oauth:token-type:jwt", token_url: "https://sts.googleapis.com/v1/token",
+           credential_source: {file: $file, format: {type: "text"}}, quota_project_id: .project}
+          + (if .service_account then {service_account_impersonation_url:
+               "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/\(.service_account):generateAccessToken"}
+             else {} end)' >"$1"
+}
+
 # gemini_agy PROMPT_FILE MODEL EFFORT STREAM -> runs agy once; stderr is
 # kept in $AI_ATTEMPT_DIR/agy.err and echoed. The prompt goes in on
 # standard input, as one stream-json "user" message, never as an argument:
@@ -79,16 +100,18 @@ provider_install() {
 gemini_agy() {
     local prompt=$1 model=$2 effort=$3 stream=$4 rc
     # Headless: Gemini API key, never wait for an artifact review.
+    # (modelProvider "gemini" is the API-key mode, which needs GEMINI_API_KEY).
     local settings='{"modelProvider":"gemini","artifactReviewPolicy":"always-proceed","showTips":false,"showFeedbackSurvey":false}'
+    [ -z "${AI_CREDENTIAL_FILE:-}" ] || settings=$(jq -c 'del(.modelProvider)' <<<"$settings")
     local -a args=(--input-format stream-json --output-format stream-json --settings "$settings"
         --dangerously-skip-permissions --disable-slash-commands -p '')
     [ -n "$model" ] && args+=(--model "$model")
     [ -n "$effort" ] && args+=(--effort "$effort")
     # The key is exported, never an argument (see claude.sh).
     (
-        unset GOOGLE_API_KEY GOOGLE_GEMINI_BASE_URL AGY_ADC_AUTH
+        unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GEMINI_BASE_URL AGY_ADC_AUTH
         [ "${#GEMINI_EXTRA_ENV[@]}" -eq 0 ] || export "${GEMINI_EXTRA_ENV[@]}"
-        export GEMINI_API_KEY="$GEMINI_KEY"
+        [ -n "${AI_CREDENTIAL_FILE:-}" ] || export GEMINI_API_KEY="$GEMINI_KEY"
         exec "$(gemini_dir)/agy" "${args[@]}" 2>"$AI_ATTEMPT_DIR/agy.err" \
             < <(jq -Rsc '{event: "user", message: {role: "user", content: .}}' <"$prompt")
     ) |
@@ -111,6 +134,15 @@ provider_run() {
     GEMINI_KEY=$key
     GEMINI_EXTRA_ENV=()
     [ -n "$base_url" ] && GEMINI_EXTRA_ENV+=(GOOGLE_GEMINI_BASE_URL="$base_url")
+    if [ -n "${AI_CREDENTIAL_FILE:-}" ]; then
+        # The libraries' default path, for a CLI that ignores the variable.
+        local adc=$HOME/.config/gcloud/application_default_credentials.json project location
+        gemini_adc "$adc" <<<"$options" || return 1
+        project=$(jq -r .federation.project <<<"$options")
+        location=$(jq -r '.federation.location // "global"' <<<"$options")
+        GEMINI_EXTRA_ENV+=(AGY_ADC_AUTH=true GOOGLE_APPLICATION_CREDENTIALS="$adc" GOOGLE_CLOUD_PROJECT="$project"
+            GOOGLE_CLOUD_QUOTA_PROJECT="$project" GOOGLE_CLOUD_LOCATION="$location")
+    fi
     gemini_agy "$prompt" "$model" "$effort" "$stream"
     rc=$?
     # agy checks the effort against the model before any request and names

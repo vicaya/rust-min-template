@@ -59,7 +59,8 @@ placeholders, so use `cargo generate` instead.
   (`coding-agent`, `test-agent`, and `review-agent`).
 - Nightly AI maintenance workflow (`.github/workflows/ai-maintenance.yml`,
   `.github/actions/ai-maintenance/`) with ordered key-pool fallback across
-  providers, per-attempt container isolation, separate keyless PR publishing,
+  providers, short-lived credentials from GitHub ID tokens (workload identity
+  federation) in place of stored keys, per-attempt container isolation, separate keyless PR publishing,
   and an automated review follow-up loop (see
   `.github/actions/ai-maintenance/README.md` for setup).
 - On-demand AI reviews (`.github/workflows/ai-review.yml`): a trusted user's

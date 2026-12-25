@@ -14,6 +14,9 @@
 # accepted too; its keys keep their written order. A provider may appear
 # more than once (for example primary Claude keys, then GPT, then backup
 # Claude keys).
+#
+# Instead of "keys", an object may have "federation": the settings to get a
+# short-lived credential with, from GitHub's ID token (federation.sh).
 
 # Reasoning-effort levels. Each adapter maps them onto its CLI (Codex has
 # no "max" and uses "xhigh" for it).
@@ -36,6 +39,7 @@ ai_log() {
 
 # ai_normalize_pool JSON -> prints the canonical pool
 #   [{"provider": "claude", "keys": ["k1", ...], "options": {...}}, ...]
+# (a federated entry has no keys, and its settings in "federation")
 # or fails with a message that never echoes the input (it holds secrets).
 ai_normalize_pool() {
     local out
@@ -43,6 +47,10 @@ ai_normalize_pool() {
         def entry($p; $v):
             if ($v | type) == "string" then {provider: $p, keys: [$v], options: {}}
             elif ($v | type) == "array" then {provider: $p, keys: $v, options: {}}
+            elif ($v | type) == "object" and ($v | has("federation")) then
+                if $v | has("keys") then error("POOL: provider \($p) has both \"keys\" and \"federation\"; use two entries")
+                elif ($v.federation | type) != "object" then error("POOL: provider \($p): \"federation\" must be an object")
+                else {provider: $p, keys: [], options: ($v | del(.federation)), federation: $v.federation} end
             elif ($v | type) == "object" then
                 {provider: $p,
                  keys: (if ($v.keys | type) == "string" then [$v.keys] else $v.keys end),
@@ -53,9 +61,9 @@ ai_normalize_pool() {
               | entry(.key | ascii_downcase; .value) ]
         | if length == 0 then error("POOL: pool is empty") else . end
         | map(if (.provider | test("^[a-z0-9][a-z0-9_-]*$")) | not then error("POOL: provider names must match [a-z0-9][a-z0-9_-]*") else . end)
-        | map(if (.keys | type) != "array" or (.keys | length) == 0
+        | map(if has("federation") then . elif (.keys | type) != "array" or (.keys | length) == 0
                  or any(.keys[]; type != "string" or length == 0 or test("\\s"))
-              then error("POOL: provider \(.provider) needs a non-empty list of non-empty keys without whitespace")
+              then error("POOL: provider \(.provider) needs a non-empty list of non-empty keys without whitespace, or \"federation\"")
               else . end)
         | map(if .options.effort != null
               then error("POOL: provider \(.provider): write the effort after the model, as \"model\": \"<model> <effort>\"")
@@ -136,7 +144,8 @@ ai_route() {
             ;;
     esac
     jq -r --arg s "$strategy" --argjson seed "$seed" '
-        to_entries[] | .key as $e | .value as $v | ($v.keys | length) as $n
+        to_entries[] | .key as $e | .value as $v
+        | (if $v | has("federation") then 1 else ($v.keys | length) end) as $n
         | (if $s == "round-robin" then $seed % $n else 0 end) as $off
         | range(0; $n) | [$e, ((. + $off) % $n), $v.provider] | @tsv
     ' <<<"$pool"
@@ -263,7 +272,9 @@ AI_PATTERNS_JQ='def patterns: map(if test("\n") then gsub("^\\s+|\\s+$"; "") els
           .out)]
       | add
     end;
-  def redact($ps): if held($ps) == [] then . else splice(spans($ps); "***") end;
+  def redact($ps): (if held($ps) == [] then . else splice(spans($ps); "***") end)
+    | (env.AI_SCRUB_REGEX // "") as $re
+    | if $re != "" and test($re) then gsub($re; "***") else . end;
   # The spans that run across lines, for the passes over whole text.
   def multiline_spans($ps):
     if held([$ps[] | select(.k | contains("\n"))]) == [] then []
@@ -272,19 +283,24 @@ AI_PATTERNS_JQ='def patterns: map(if test("\n") then gsub("^\\s+|\\s+$"; "") els
 # ai_scrub SECRETS_FILE < in > out: replaces every secret (pool keys, the
 # instructions) with "***", longest first (AI_PATTERNS_JQ). The secrets
 # come from a file (a JSON array), never from an argument, which other
-# accounts can read.
+# accounts can read. Also what AI_SCRUB_REGEX matches, when set: the
+# credentials a CLI obtains itself (run.sh), whose values nobody else knows.
 ai_scrub() {
     jq -Rjs --slurpfile keys "$1" "$AI_PATTERNS_JQ"' redact($keys[0] | patterns | prepare)'
 }
 
 # ai_contains_key KEYS_JSON FILE: success when FILE's bytes hold any key,
 # and also when FILE cannot be scanned (a scan that did not happen is not
-# a clean result). The keys are single-line patterns: one with a line
+# a clean result), or matches AI_SCRUB_REGEX, when set. The keys are single-line patterns: one with a line
 # break (which would become several, an empty one among them) is not
 # scanned for and counts as found; multiline values go to ai_contains_text.
 ai_contains_key() {
     local patterns rc
     jq -e 'all(.[]; test("\n") | not)' <<<"$1" >/dev/null 2>&1 || return 0
+    if [ -n "${AI_SCRUB_REGEX:-}" ]; then
+        LC_ALL=C grep -qsaE -e "$AI_SCRUB_REGEX" -- "$2"
+        [ $? -eq 1 ] || return 0
+    fi
     patterns=$(mktemp) || return 0
     if ! jq -r '.[] | select(length > 0)' <<<"$1" >"$patterns"; then
         rm -f "$patterns"
