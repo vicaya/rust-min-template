@@ -167,5 +167,12 @@ provider_run() {
     fi
     jq -Rr 'fromjson? | select(.event == "result" and .result.status == "ERROR") | .result.error // ""' \
         "$stream" >"$AI_ATTEMPT_DIR/error.txt" || true
+    if [ "$rc" -ne 0 ] && [ -n "${AI_CREDENTIAL_FILE:-}" ]; then
+        # Why Google refused the ID token is only in agy's own log.
+        local refused
+        refused=$(sed -n 's/^.*\] adcAuth: \(failed .*\)/authentication error: \1/p' \
+            "$HOME/.gemini/antigravity-cli/cli.log" 2>/dev/null | tail -n 1 | cut -c1-1000)
+        [ -z "$refused" ] || printf '%s\n' "$refused" | tee -a "$AI_ATTEMPT_DIR/error.txt" >&2
+    fi
     return "$rc"
 }

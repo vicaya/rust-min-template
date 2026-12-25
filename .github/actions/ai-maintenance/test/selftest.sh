@@ -1183,6 +1183,13 @@ if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
     cat "$(jq -r .credential_source.file "$GOOGLE_APPLICATION_CREDENTIALS")" >"$AI_ATTEMPT_DIR/seen-id-token"
     # The access token its client library would hold: nobody else knows it.
     echo "using ya29.d.made-in-the-attempt-0123456789" >&2
+    if grep -qx refused-model "$AI_ATTEMPT_DIR/agy.args"; then
+        mkdir -p "$HOME/.gemini/antigravity-cli"
+        echo 'W1225 03:43:05.562446       1 adc_auth.go:53] adcAuth: failed to get token from token source: oauth2/google: status code 400: {"error":"invalid_target"}' \
+            >"$HOME/.gemini/antigravity-cli/cli.log"
+        echo '{"event":"result","result":{"status":"ERROR","error":"authentication failed or timed out"}}'
+        exit 1
+    fi
 fi
 effort=
 while [ $# -gt 0 ]; do [ "$1" = --effort ] && effort=$2; shift; done
@@ -1580,6 +1587,12 @@ check "federation: ... from everything" fed_withheld fedgemini
 printf 'x ya29.d.%s\n' "$(printf 'a%.0s' {1..30})" >"$tmp/minted"
 check "federation: ... and refused in a change" env AI_SCRUB_REGEX='ya29\.[A-Za-z0-9._-]{20,}' bash -c \
     '. "$1/lib.sh"; ai_contains_key "[]" "$2" && ! ai_contains_key "[]" "$1/lib.sh"' _ "$action" "$tmp/minted"
+
+fed_case fedgoogle '[{"gemini":{"federation":{"workload_identity_provider":"'"$wip"'","project":"p"},"model":"refused-model"}},{"gpt":["sk-next"]}]' \
+    AGY_DOWNLOAD_URL=https://example.invalid/dl/agy AGY_SHA512="$agy_sha"
+eq "federation: ... when Google refuses the ID token, the next entry is used" "0 exhausted success" "$rc $(results)"
+check "federation: ... and the reason, only in the CLI's own log, is shown" \
+    contains "$tmp/fedgoogle/log" 'authentication error: failed to get token from token source: oauth2/google: status code 400: {"error":"invalid_target"}'
 
 fed_case fedrefused "[$fedclaude,{\"gpt\":[\"sk-next\"]}]" FAKE_FED_REFUSE=1
 eq "federation: a refused exchange is not repeated, and the next entry is used" "0 credential-failed success gpt 1" \
