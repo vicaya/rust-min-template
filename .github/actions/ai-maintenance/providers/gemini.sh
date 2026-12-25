@@ -21,8 +21,6 @@ PROVIDER_INSTALL_ENV='AGY_DOWNLOAD_URL AGY_SHA512 AGY_MANIFEST_BASE'
 PROVIDER_TRANSCRIPT=agy.jsonl
 # shellcheck disable=SC2034 # read by run.sh
 PROVIDER_FEDERATION=google
-# shellcheck disable=SC2034 # read by run.sh
-PROVIDER_CREDENTIAL_RELOAD=true
 AGY_MANIFEST_BASE=${AGY_MANIFEST_BASE:-https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests}
 
 gemini_dir() { printf '%s/agy' "$AI_TOOLS_DIR"; }

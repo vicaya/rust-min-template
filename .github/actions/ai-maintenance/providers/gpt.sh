@@ -18,8 +18,6 @@ PROVIDER_INSTALL_ENV='PI_VERSION'
 PROVIDER_TRANSCRIPT=pi.jsonl
 # shellcheck disable=SC2034 # read by run.sh
 PROVIDER_FEDERATION=openai
-# shellcheck disable=SC2034 # read by run.sh
-PROVIDER_CREDENTIAL_RELOAD=true
 # Pi's name for the provider; its key is in <NAME>_API_KEY.
 PI_PROVIDER=openai
 

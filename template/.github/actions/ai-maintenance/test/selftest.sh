@@ -1201,7 +1201,12 @@ cat >"$pkgs/claude-code" <<'EOF'
 printf '%s\0' "$0" "$@" >>"$ARGV_LOG"
 printf '%s\n' "$@" >"$AI_ATTEMPT_DIR/claude.args"
 env | grep -E '^(ANTHROPIC|ACTIONS)_' >"$AI_ATTEMPT_DIR/cli.env"
-[ -n "${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-}" ] && printf '{"type":"result","is_error":false,"result":"Claude done"}\n'
+if [ -n "${ANTHROPIC_IDENTITY_TOKEN_FILE:-}" ]; then
+    cat "$ANTHROPIC_IDENTITY_TOKEN_FILE" >"$AI_ATTEMPT_DIR/seen-id-token"
+    # What it would exchange that for: nobody else knows it.
+    echo "using sk-ant-oat01-made-in-the-attempt-0123456789" >&2
+fi
+[ -n "${ANTHROPIC_API_KEY:-}${ANTHROPIC_IDENTITY_TOKEN_FILE:-}" ] && printf '{"type":"result","is_error":false,"result":"Claude done"}\n'
 EOF
 chmod +x "$pkgs/codex" "$pkgs/pi-coding-agent" "$pkgs/agy" "$pkgs/claude-code"
 agy_sha=$(sha512sum "$pkgs/agy" | cut -d' ' -f1)
@@ -1456,6 +1461,7 @@ eq "federation: ... and can be set" aud:mine \
 for c in 'openai {"identity_provider_id":"i"}|"service_account_id" is missing' \
     'openrouter {"federation_policy_id":"p","api_key":"sk-secret"}|unknown setting "api_key"' \
     'openrouter {"federation_policy_id":"p q-secret"}|"federation_policy_id" must be' \
+    'openrouter {"federation_policy_id":"secret/1\n"}|"federation_policy_id" must be' \
     'google {"workload_identity_provider":"projects/my-secret/x","project":"p"}|must be projects/<number>/'; do
     cfg=${c%%|*}
     check "federation: refuses bad settings without quoting a value: ${c#*|}" bash -c '
@@ -1463,8 +1469,6 @@ for c in 'openai {"identity_provider_id":"i"}|"service_account_id" is missing' \
         out=$(ai_fed_config "$2" "$3" 2>&1) && exit 1
         grep -qF -- "$4" <<<"$out" && ! grep -q secret <<<"$out"' _ "$action" "${cfg%% *}" "${cfg#* }" "${c#*|}"
 done
-eq "federation: durations in seconds" "3600 7200 2 90" \
-    "$(for d in 60m 2h 2s 90; do ai_duration_seconds "$d"; done | paste -sd' ')"
 eq "federation: a credential is replaced at half its life, within limits" "150 1500 20" \
     "$(for d in 300 86400 5; do ai_fed_refresh_after "$d"; done | paste -sd' ')"
 
@@ -1518,7 +1522,7 @@ fed_case() { # name pool [VAR=value ...]: run_case in a job that may request ID 
 # No token, nor what requests them, in anything published, the console (but
 # for its masks) or a process argument; none left on disk.
 fed_withheld() {
-    local re='short-lived-[0-9]|idsig|ya29\.d\.made|id-request-secret'
+    local re='short-lived-[0-9]|idsig|ya29\.d\.made|sk-ant-oat01-made|id-request-secret'
     [ -s "$fed/argv.log" ] && [ -s "$fed/args" ] &&
         ! grep -rqaE "$re" "$state/result" "$state/logs" "$state/summary.md" \
             "$fed/argv.log" "$fed/args" "$fed/ctr" "$tmp/$1/docker.log" &&
@@ -1528,22 +1532,19 @@ fed_withheld() {
 }
 fedclaude='{"claude":{"federation":{"federation_rule_id":"fdrl_1","organization_id":"org-1","workspace_id":"wrkspc_1"}}}'
 fed_case fedclaude "[$fedclaude]"
-eq "federation: claude runs with an exchanged token" "0 success Claude done" "$rc $(results) $(head -n1 "$state/result/summary.md")"
-check "federation: ... from Anthropic's JWT bearer grant, for the default audience" bash -c '
-    [ "$(cat "$1/id-requests")" = "https://id.invalid/token?api-version=2&audience=https%3A%2F%2Fapi.anthropic.com" ] &&
-    read -r url body <"$1/exchanges" && [ "$url" = https://api.anthropic.com/v1/oauth/token ] &&
-    jq -e --arg t "$(cat "$1/id-tokens")" ". == {grant_type: \"urn:ietf:params:oauth:grant-type:jwt-bearer\", assertion: \$t,
-        federation_rule_id: \"fdrl_1\", organization_id: \"org-1\", workspace_id: \"wrkspc_1\"}" <<<"$body" >/dev/null' _ "$fed"
-check "federation: ... as a bearer token, not an API key, where nothing can request ID tokens" bash -c '
-    grep -q "^ANTHROPIC_AUTH_TOKEN=short-lived-" "$1/attempt-1/out/cli.env" &&
-    ! grep -q "^ANTHROPIC_API_KEY\|^ACTIONS_" "$1/attempt-1/out/cli.env"' _ "$state"
-check "federation: ... withheld everywhere" fed_withheld fedclaude
-check "federation: ... and masked, like the ID token" bash -c \
-    'grep -q "^::add-mask::short-lived-" "$1" && grep -q "^::add-mask::.*idsig" "$1"' _ "$tmp/fedclaude/log"
-check "federation: a token that covers the time limit draws no warning" bash -c '! grep -q "cannot reload" "$1"' _ "$tmp/fedclaude/log"
-fed_case fedshort "[$fedclaude]" FAKE_FED_EXPIRES=600
-check "federation: ... one that does not, for a CLI that cannot reload it, does" \
-    contains "$tmp/fedshort/log" "lasts 600 s, less than"
+eq "federation: claude runs with the ID token" "0 success Claude done" "$rc $(results) $(head -n1 "$state/result/summary.md")"
+check "federation: ... made out to Anthropic alone, for its CLI to exchange" bash -c '
+    [ "$(head -n 1 "$1/id-requests")" = "https://id.invalid/token?api-version=2&audience=https%3A%2F%2Fapi.anthropic.com" ] &&
+    [ ! -e "$1/exchanges" ] && [ "$(cat "$2/attempt-1/out/seen-id-token")" = "$(head -n 1 "$1/id-tokens")" ]' _ "$fed" "$state"
+eq "federation: ... with its settings, no key, and nothing that can request ID tokens" \
+    "ANTHROPIC_FEDERATION_RULE_ID=fdrl_1 ANTHROPIC_IDENTITY_TOKEN_FILE=$state/attempt-1/credential/token ANTHROPIC_ORGANIZATION_ID=org-1 ANTHROPIC_WORKSPACE_ID=wrkspc_1" \
+    "$(sort "$state/attempt-1/out/cli.env" | paste -sd' ')"
+check "federation: ... the access token its CLI makes itself is withheld" bash -c \
+    'grep -q "sk-ant-oat01-made" "$1/attempt-1/attempt.log" && grep -q "using \*\*\*" "$1/logs/attempt-1/attempt.log" && grep -q "using \*\*\*" "$2"' \
+    _ "$state" "$tmp/fedclaude/log"
+check "federation: ... like the ID token" fed_withheld fedclaude
+check "federation: ... which is masked" bash -c 'grep -q "^::add-mask::.*idsig" "$1"' _ "$tmp/fedclaude/log"
+fedgpt='{"gpt":{"federation":{"identity_provider_id":"idp_1","service_account_id":"sa_1"}}}'
 
 fed_case fedgpt '[{"openai":{"federation":{"identity_provider_id":"idp_1","service_account_id":"sa_1"},"model":"gpt-5.4 high"}}]'
 check "federation: gpt exchanges with OpenAI, and Pi reads the token from its file for every request" bash -c '
@@ -1599,22 +1600,22 @@ eq "federation: ... when Google refuses the ID token, the next entry is used" "0
 check "federation: ... and the reason, only in the CLI's own log, is shown" \
     contains "$tmp/fedgoogle/log" 'authentication error: failed to get token from token source: oauth2/google: status code 400: {"error":"invalid_target"}'
 
-fed_case fedrefused "[$fedclaude,{\"gpt\":[\"sk-next\"]}]" FAKE_FED_REFUSE=1
+fed_case fedrefused "[$fedgpt,{\"gpt\":[\"sk-next\"]}]" FAKE_FED_REFUSE=1
 eq "federation: a refused exchange is not repeated, and the next entry is used" "0 credential-failed success gpt 1" \
     "$rc $(results) $(output provider) $(wc -l <"$fed/exchanges")"
 check "federation: ... its reason is logged without the ID token" bash -c \
     'grep -q "refused the ID token: HTTP 401 authentication_error: no match for \*\*\*" "$1"' _ "$tmp/fedrefused/log"
-fed_case fedfailed "[$fedclaude]" FAKE_FED_REFUSE=1 AI_TASK=review AI_FAILURE_FILE="$tmp/fedfailed.md"
+fed_case fedfailed "[$fedgpt]" FAKE_FED_REFUSE=1 AI_TASK=review AI_FAILURE_FILE="$tmp/fedfailed.md"
 check "federation: ... and is in what a failed review reports" bash -c \
-    '[ "$1" = 1 ] && grep -q "credential-failed: no short-lived credential" "$2" && grep -q "^    anthropic refused the ID token" "$2" &&
+    '[ "$1" = 1 ] && grep -q "credential-failed: no short-lived credential" "$2" && grep -q "^    openai refused the ID token" "$2" &&
      ! grep -q idsig "$2"' _ "$rc" "$tmp/fedfailed.md"
-fed_case feddown "[$fedclaude]" FAKE_FED_DOWN=1
+fed_case feddown "[$fedgpt]" FAKE_FED_DOWN=1
 eq "federation: a provider that is down is tried again, with a fresh ID token" "0 2 2" \
     "$rc $(wc -l <"$fed/exchanges") $(sort -u "$fed/id-tokens" | wc -l)"
 
-fed_case fedgone "[$fedclaude]" FAKE_FED_DOWN=9
+fed_case fedgone "[$fedgpt]" FAKE_FED_DOWN=9
 check "federation: ... three times, and is not said to have refused" bash -c \
-    '[ "$1" = 1 ] && [ "$(wc -l <"$2/exchanges")" = 3 ] && grep -q "anthropic could not exchange the ID token: HTTP 503" "$3"' \
+    '[ "$1" = 1 ] && [ "$(wc -l <"$2/exchanges")" = 3 ] && grep -q "openai could not exchange the ID token: HTTP 503" "$3"' \
     _ "$rc" "$fed" "$tmp/fedgone/log"
 
 fed_case fednoperm "[$fedclaude]" ACTIONS_ID_TOKEN_REQUEST_URL= AI_TASK=review AI_FAILURE_FILE="$tmp/fednoperm.md"

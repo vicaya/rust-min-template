@@ -11,13 +11,13 @@
 #
 # An adapter names its kind of federation in PROVIDER_FEDERATION:
 #
-#   anthropic   RFC 7523 JWT bearer grant -> Claude API access token
 #   openai      RFC 8693 token exchange   -> OpenAI API access token
 #   openrouter  RFC 8693 token exchange   -> OpenRouter access token (at most
 #               15 minutes, and no longer than the ID token lives)
-#   google      no exchange here: the attempt gets the ID token, made out to
-#               one workload identity provider, and Google's client library
-#               in the CLI exchanges it (RFC 8693)
+#   anthropic, google
+#               no exchange here: the attempt gets the ID token, made out to
+#               that provider alone, and its CLI exchanges it (RFC 7523 and
+#               8693) whenever it needs a new access token
 #
 # Tokens reach curl and jq on standard input, never as arguments.
 
@@ -48,10 +48,10 @@ ai_fed_config() {
         | [($s.required - keys)[] | "\"\(.)\" is missing"]
           + [(keys - $known)[] | "unknown setting \"\(gsub("[^A-Za-z0-9_-]"; "?")[:40])\""]
           + [to_entries[] | select(.key as $k | any($known[]; . == $k))
-             | select((.value | type) != "string" or (.value | test("^[A-Za-z0-9._:/@-]+$") | not))
+             | select((.value | type) != "string" or (.value | test("\\A[A-Za-z0-9._:/@-]+\\z") | not))
              | "\"\(.key)\" must be a non-empty string of letters, digits and ._:/@-"]
           + (if ($f.workload_identity_provider | type) == "string" and
-                ($f.workload_identity_provider | test("^projects/[0-9]+/locations/global/workloadIdentityPools/[^/]+/providers/[^/]+$") | not)
+                ($f.workload_identity_provider | test("\\Aprojects/[0-9]+/locations/global/workloadIdentityPools/[^/]+/providers/[^/]+\\z") | not)
              then ["\"workload_identity_provider\" must be projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>"]
              else [] end)
         | if length > 0 then "bad " + join("; ") else
@@ -86,14 +86,9 @@ ai_fed_request() {
 ai_fed_exchange() {
     local body url type='application/json'
     case "$1" in
-        google) # valid as long as the ID token (ai_fed_mint)
+        anthropic | google) # valid as long as the ID token (ai_fed_mint)
             ai_fed_token=$ai_fed_id_token
             return 0
-            ;;
-        anthropic)
-            url=https://api.anthropic.com/v1/oauth/token
-            body=$(printf '%s' "$ai_fed_id_token" | jq -Rsc --argjson f "$2" \
-                '{grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: .} + ($f | del(.audience))')
             ;;
         openai)
             url=https://auth.openai.com/oauth/token
@@ -166,10 +161,4 @@ ai_fed_refresh_after() {
     [ "$s" -le 1500 ] || s=1500
     [ "$s" -ge "$min" ] || s=$min
     echo "$s"
-}
-
-# ai_duration_seconds DURATION -> a timeout(1) duration in whole seconds.
-ai_duration_seconds() {
-    awk -v d="$1" 'BEGIN { u = substr(d, length(d)); n = d + 0
-        print int(n * (u == "d" ? 86400 : u == "h" ? 3600 : u == "m" ? 60 : 1)) }'
 }

@@ -374,7 +374,7 @@ provider can have both, as two entries.
 
 | Provider | `federation` settings (optional ones in brackets) | Default `audience` | How it gets a credential |
 |---|---|---|---|
-| `claude` | `federation_rule_id`, `organization_id`, [`workspace_id`], [`service_account_id`] | `https://api.anthropic.com` | [Anthropic](https://platform.claude.com/docs/en/manage-claude/wif-providers/github-actions): JWT bearer grant (RFC 7523). `workspace_id` is required when the rule covers several workspaces. |
+| `claude` | `federation_rule_id`, `organization_id`, [`workspace_id`], [`service_account_id`] | `https://api.anthropic.com` | [Anthropic](https://platform.claude.com/docs/en/manage-claude/wif-providers/github-actions): Claude Code exchanges the ID token itself (RFC 7523 JWT bearer grant). `workspace_id` is required when the rule covers several workspaces. |
 | `gpt` | `identity_provider_id`, `service_account_id` | `https://api.openai.com/v1` | [OpenAI](https://developers.openai.com/api/docs/guides/workload-identity-federation/github-actions): token exchange (RFC 8693). |
 | `openrouter` | `federation_policy_id` | `https://openrouter.ai` | [OpenRouter](https://openrouter.ai/docs/guides/overview/auth/workload-identity-federation): token exchange (RFC 8693). The policy must act as a workspace key. |
 | `gemini` | `workload_identity_provider`, `project`, [`service_account`], [`location`, default `global`] | `https://iam.googleapis.com/` + the provider | Google Cloud: Application Default Credentials in the Antigravity CLI, which exchanges the ID token itself (RFC 8693) and uses the models of the Google Cloud project, not the Gemini API. With `service_account`, it acts as that account. |
@@ -390,27 +390,24 @@ To set it up:
    transferred) after July 15, 2026, or that has opted in, that claim
    [includes IDs](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims):
    `repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main`. `workflow_ref` can
-   narrow it to one workflow file. A rule for the repository alone would accept a workflow that anyone
-   with write access pushes to a branch.
+   narrow it to one workflow file. A rule for the repository alone would accept
+   a workflow that anyone with write access pushes to a branch.
 3. Give the identity only what inference needs, with a spending limit.
 4. Put the settings in `AI_KEY_POOL`. The jobs already have the permission
    `id-token: write`, which lets them request ID tokens and nothing else.
 
-How long a credential lasts matters, since an attempt can take an hour:
+An attempt can take an hour, and these credentials don't last that long.
+GitHub's ID tokens expire after about five minutes; an OpenRouter token expires
+with the ID token, and an Anthropic one after at most twice the ID token's
+remaining life, whatever the federation rule's `token_lifetime_seconds` says.
+So the runner replaces the credential at half its life while the attempt runs,
+and the CLI reads the new one from a file. The lifetime the Anthropic Console
+fills in (600 seconds) and the API's default (3600) both work.
 
-- `gpt`, `openrouter` and `gemini`: the runner replaces the credential at half
-  its life while the attempt runs, and the CLI reads the new one from a file.
-  An OpenRouter token, for example, lasts no longer than GitHub's ID token,
-  about five minutes.
-- `claude`: Claude Code reads its token once. Set the federation rule's
-  `token_lifetime_seconds` to at least `AI_MAINTENANCE_ATTEMPT_TIMEOUT` (the
-  defaults of both are an hour); the log warns when it is shorter.
-
-A provider that refuses the exchange makes the attempt `credential-failed`,
-with the provider's reason in the log, and the next entry is tried. Anthropic
-gives the actual reason only in its Console's authentication history. A
-missing setting or permission stops the run instead. `codex` doesn't support
-`federation`; use `gpt` for OpenAI.
+When a provider refuses the exchange, its reason is in the log and the next
+entry is tried. Anthropic gives the actual reason only in its Console's
+authentication history. A missing setting or permission stops the run instead.
+`codex` doesn't support `federation`; use `gpt` for OpenAI.
 
 ### Routing strategies
 
@@ -553,8 +550,8 @@ Optional settings in the adapter:
   credential](#short-lived-credentials) the provider takes, one of those in
   [`federation.sh`](federation.sh), where another can be added. The
   credential is then `KEY`, and is in the file `$AI_CREDENTIAL_FILE`.
-- `PROVIDER_CREDENTIAL_RELOAD`: `true` when the CLI reads that file again for
-  later requests; the runner then replaces it before the credential expires.
+  The runner replaces the file before the credential expires, so the CLI
+  should read it again for later requests.
 - `PROVIDER_TRANSCRIPT`: the file in `$AI_ATTEMPT_DIR` holding the CLI's
   transcript, uploaded as `transcript.jsonl`. The uploaded logs hold only
   `attempt.log`, `install.log`, `final.md`, `error.txt` and that transcript.

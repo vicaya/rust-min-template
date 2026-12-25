@@ -220,8 +220,11 @@ while IFS=$'\t' read -r i p; do
     config=$(ai_fed_config "$kind" "$(jq -c --argjson i "$i" '.[$i].federation' <<<"$pool")" 2>&1) ||
         { ai_log "pool entry $((i + 1)) ($p), \"federation\": ${config#"[ai-maintenance] "}"; exit 2; }
     pool=$(jq -c --argjson i "$i" --argjson c "$config" '.[$i].federation = $c' <<<"$pool") || exit 2
-    # Google's access tokens are made inside the attempt, by the CLI.
-    [ "$kind" != google ] || export AI_SCRUB_REGEX='ya29\.[A-Za-z0-9._-]{20,}'
+    # These access tokens are made inside the attempt, by the CLI.
+    case "$kind" in
+        anthropic) export AI_SCRUB_REGEX="${AI_SCRUB_REGEX:+$AI_SCRUB_REGEX|}sk-ant-oat[A-Za-z0-9_-]{20,}" ;;
+        google) export AI_SCRUB_REGEX="${AI_SCRUB_REGEX:+$AI_SCRUB_REGEX|}ya29\.[A-Za-z0-9._-]{20,}" ;;
+    esac
 done < <(jq -r 'to_entries[] | select(.value | has("federation")) | [.key, .value.provider] | @tsv' <<<"$pool")
 
 # Withheld from everything published, and refused in a change: the keys
@@ -596,16 +599,20 @@ start_refresh() {
 # tokens issued so far.
 # shellcheck disable=SC2329 # invoked through "show"
 mask_tokens() {
-    local line t
-    local -a tokens
+    local line t part=''
+    local -a tokens=()
     while IFS= read -r line || [ -n "$line" ]; do
-        mapfile -t tokens <"$tokens_file"
-        for t in "${tokens[@]}"; do line=${line//"$t"/***}; done
+        # Those added since the last line; one half written is not in use yet.
+        while IFS= read -r t <&3; do tokens+=("$part$t") part=''; done
+        part+=$t
+        for t in "${tokens[@]}"; do
+            [ "${#line}" -lt "${#t}" ] || line=${line//"$t"/***}
+        done
         if [ -n "$AI_SCRUB_REGEX" ]; then
             while [[ $line =~ $AI_SCRUB_REGEX ]]; do line=${line//"${BASH_REMATCH[0]}"/***}; done
         fi
         printf '%s\n' "$line"
-    done
+    done 3<"$tokens_file"
 }
 
 # --- attempts -------------------------------------------------------------
@@ -684,11 +691,7 @@ while IFS=$'\t' read -r entry keyidx provider; do
         withhold_tokens
         attempt_key=$ai_fed_token show=(mask_tokens)
         credential_args=(-e "AI_CREDENTIAL_FILE=$dir/credential/token" -v "$dir/credential:$dir/credential:ro")
-        if [ "$(adapter_var "$adapter" PROVIDER_CREDENTIAL_RELOAD)" = true ]; then
-            start_refresh "$kind" "$federation" "$dir/credential" "$ai_fed_expires"
-        elif [ "$ai_fed_expires" -lt "$(ai_duration_seconds "$attempt_timeout")" ]; then
-            ai_log "attempt $n: the $kind token lasts $ai_fed_expires s, less than the attempt's time limit ($attempt_timeout), and this CLI cannot reload it: raise its lifetime, or lower the limit"
-        fi
+        start_refresh "$kind" "$federation" "$dir/credential" "$ai_fed_expires"
     fi
 
     group "attempt $n: $label${model:+ model $model}${effort:+ effort $effort}"

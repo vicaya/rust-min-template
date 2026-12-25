@@ -1,9 +1,9 @@
 # shellcheck shell=bash
 # Provider "claude": Claude Code CLI (`claude -p`) with an Anthropic API key.
 # Pool options: "model" ("<model> [effort]": --model, --effort), "base_url"
-# (ANTHROPIC_BASE_URL, for a gateway), "federation" (../federation.sh): a
-# short-lived access token, as ANTHROPIC_AUTH_TOKEN. The CLI reads it once,
-# so the federation rule's token lifetime should cover the attempt.
+# (ANTHROPIC_BASE_URL, for a gateway), "federation" (../federation.sh): the
+# CLI exchanges the ID token in the attempt's credential file for an access
+# token, and does so again, reading the file anew, before that one expires.
 # Version: CLAUDE_CODE_VERSION (npm @anthropic-ai/claude-code).
 
 # shellcheck disable=SC2034 # read by run.sh
@@ -32,6 +32,13 @@ provider_run() {
     mkdir -p "$AI_ATTEMPT_DIR/claude-config"
     local -a extra=()
     [ -n "$base_url" ] && extra+=(ANTHROPIC_BASE_URL="$base_url")
+    if [ -n "${AI_CREDENTIAL_FILE:-}" ]; then
+        extra+=(ANTHROPIC_IDENTITY_TOKEN_FILE="$AI_CREDENTIAL_FILE")
+        local setting
+        while IFS= read -r setting; do extra+=("$setting"); done < <(jq -r '.federation
+            | {federation_rule_id, organization_id, workspace_id, service_account_id}
+            | to_entries[] | select(.value) | "ANTHROPIC_\(.key | ascii_upcase)=\(.value)"' <<<"$options")
+    fi
     # Claude Code refuses to skip permissions as root outside a sandbox;
     # a root self-hosted runner is the sandbox here.
     [ "$(id -u)" = 0 ] && extra+=(IS_SANDBOX=1)
@@ -42,10 +49,10 @@ provider_run() {
     # trace goes to stdout.
     (
         unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_BASE_URL \
-            CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX
+            CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX ANTHROPIC_PROFILE ANTHROPIC_IDENTITY_TOKEN
         [ "${#extra[@]}" -eq 0 ] || export "${extra[@]}"
-        # An access token goes in the Authorization header, a key in x-api-key.
-        if [ -n "${AI_CREDENTIAL_FILE:-}" ]; then export ANTHROPIC_AUTH_TOKEN="$key"; else export ANTHROPIC_API_KEY="$key"; fi
+        # A key would take precedence over the federation settings.
+        [ -n "${AI_CREDENTIAL_FILE:-}" ] || export ANTHROPIC_API_KEY="$key"
         export CLAUDE_CONFIG_DIR="$AI_ATTEMPT_DIR/claude-config" \
             DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
         exec "$(claude_dir)/node_modules/.bin/claude" "${args[@]}" <"$prompt"

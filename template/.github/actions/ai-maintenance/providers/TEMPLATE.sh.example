@@ -43,13 +43,11 @@ PROVIDER_TRANSCRIPT=''
 # Optional: the kind of short-lived credential (../federation.sh) the pool
 # entry's "federation" settings get for this provider; without it, such an
 # entry is refused. provider_run then gets the credential as KEY, and
-# AI_CREDENTIAL_FILE names a file that holds it. With
-# PROVIDER_CREDENTIAL_RELOAD=true, for a CLI that reads the file again for
-# later requests, the runner replaces the file before the credential expires.
+# AI_CREDENTIAL_FILE names a file that holds it, which the runner replaces
+# before the credential expires: a CLI that reads it only once works no
+# longer than that. The settings are in OPTIONS_JSON, as "federation".
 # shellcheck disable=SC2034 # read by run.sh
 PROVIDER_FEDERATION=''
-# shellcheck disable=SC2034 # read by run.sh
-PROVIDER_CREDENTIAL_RELOAD=''
 
 # Install the CLI (idempotent). Pin a version.
 provider_install() {
