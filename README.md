@@ -62,6 +62,9 @@ placeholders, so use `cargo generate` instead.
   providers, per-attempt container isolation, separate keyless PR publishing,
   and an automated review follow-up loop (see
   `.github/actions/ai-maintenance/README.md` for setup).
+- On-demand AI reviews (`.github/workflows/ai-review.yml`): a trusted user's
+  `/review <model-key>` comment on a pull request has that provider of the
+  same key pool review it, with a configurable prompt.
 - Dependabot for GitHub Actions and Cargo.
 - `FSL-1.1-ALv2` license, copyright Sky Computing LLC. The copyright year is
   set to the year you generate the project.
@@ -84,7 +87,7 @@ cargo-generate's built-in `{{project-name}}` and `{{crate_name}}` also work.
 ```text
 AGENTS.md                # conventions for coding agents in this repository
 cargo-generate.toml      # points cargo-generate at template/
-.github/workflows/       # template CI and nightly AI maintenance
+.github/workflows/       # template CI, nightly AI maintenance and AI review
 .github/actions/         # project-generation check and AI maintenance action
 scripts/ci/              # template-level CI checks (not copied into projects)
 template/                # the files that make up a generated project

@@ -3,15 +3,17 @@
 # that has write access but no API keys and runs no agent: applies the
 # patch to the checkout in the working directory, commits it, and either
 # opens a pull request (MODE=create) or pushes to the existing one and
-# replies with the agent's message (MODE=update).
+# replies with the agent's message (MODE=update). MODE=review instead posts
+# the agent's message as a pull request review, and needs no checkout.
 #
 # Environment:
 #   GH_TOKEN, GITHUB_REPOSITORY, GITHUB_SERVER_URL
 #   RESULT_DIR      meta.json, summary.md and (when changed) changes.patch
-#   MODE            create | update
+#   MODE            create | update | review
 #   PR              update: the pull request number; it must still be an open
 #                   maintenance pull request whose head is the commit the
 #                   agent worked on
+#                   review: any pull request number
 #   ROUND           update: the review round, for the commit subject
 #   BRANCH_PREFIX   new branches are <prefix><date>-<run id>; update: the
 #                   pull request's branch must have it
@@ -48,6 +50,33 @@ fi
 title=$(jq -r .title "$meta")
 base_sha=$(jq -r .base_sha "$meta")
 MARKER='<!-- ai-maintenance -->'
+
+# A review of the commit the agent read. It only comments: an agent never
+# approves or blocks a pull request.
+if [ "$MODE" = review ]; then
+    case "${PR:-}" in '' | *[!0-9]*) ai_log "PR must be a number"; exit 2 ;; esac
+    [ "$status" = reviewed ] || { ai_log "nothing to post (status $status)"; exit 1; }
+    body=$(mktemp)
+    trap 'rm -f "$body"' EXIT
+    {
+        cat "$RESULT_DIR/summary.md"
+        printf '\n\n---\n<sub>Review of %s by %s' "${base_sha:0:12}" "$run_by"
+        [ -n "${RUN_URL:-}" ] && printf ' · [workflow run](%s)' "$RUN_URL"
+        # Not MARKER: on a maintenance pull request this is feedback (when
+        # the posting account is a trusted one).
+        printf '</sub>\n<!-- ai-review -->\n'
+    } >"$body"
+    if ! jq -n --rawfile body "$body" --arg sha "$base_sha" '{body: $body, event: "COMMENT", commit_id: $sha}' |
+        gh api -X POST "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --input - >/dev/null; then
+        # The commit may be gone from the pull request (a force push).
+        ai_log "could not post a review on $base_sha; posting it as a comment"
+        gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$body" >/dev/null
+    fi
+    ai_log "posted the review on PR #$PR"
+    out pr-number "$PR"
+    out published-at "$(date -u +%FT%TZ)"
+    exit 0
+fi
 
 export GIT_AUTHOR_NAME=${GIT_AUTHOR_NAME:-github-actions[bot]}
 export GIT_AUTHOR_EMAIL=${GIT_AUTHOR_EMAIL:-41898282+github-actions[bot]@users.noreply.github.com}
@@ -166,7 +195,7 @@ case "$MODE" in
         out branch "$branch"
         ;;
     *)
-        ai_log "MODE must be create or update"
+        ai_log "MODE must be create, update or review"
         exit 2
         ;;
 esac

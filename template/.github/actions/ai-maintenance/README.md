@@ -201,12 +201,62 @@ limits — or route `base_url` through a gateway that holds the upstream
 provider key — and only list accounts you trust with that access in
 `AI_MAINTENANCE_TRUSTED_USERS` and `AI_MAINTENANCE_TRUSTED_BOTS`.
 
+## Reviews on demand
+
+`.github/workflows/ai-review.yml` reviews any pull request when a trusted
+user comments
+
+```
+/review <model-key>
+```
+
+The model key is a provider name (or alias) in the same
+[key pool](#key-pool): `/review claude`, `/review gpt`, `/review gemini`.
+Only that provider's entries are used, with the usual routing and fallback
+between its keys, and the result is posted as a pull request review that
+comments without approving or requesting changes. To hear several models,
+post one comment for each.
+
+- **The command** is the comment's first line, alone; the lines after it
+  are not passed to the agent. A 👀 reaction means the request was accepted.
+  Asking for the same model again replaces a review still under way. Only
+  new conversation comments count, not edits, reviews or inline comments.
+- **Errors** are reported in a comment on the pull request: the reason (an
+  empty or invalid `AI_KEY_POOL`, a model key the pool lacks, a bad model
+  setting, a sandbox image that did not build), each attempt with its
+  result, and the end of the last one's error output, such as the API's own
+  message, with keys withheld. A misconfigured trust setting shows only in
+  the workflow run, since no one can be verified as trusted then.
+- **The prompt** is the repository variable `AI_REVIEW_PROMPT`, else
+  [`review-prompt.md`](review-prompt.md). The fixed rules in
+  [`review-preamble.md`](review-preamble.md) and the pull request's title
+  and description, marked as data, are added to it. The prompt is not a
+  secret: a review may quote it.
+- **Who can ask**: the users whose feedback the watch trusts
+  (`AI_MAINTENANCE_TRUSTED_USERS`, else `AI_MAINTENANCE_TRUSTED_ROLES`).
+  Anyone else's request is ignored without a reply.
+- **Forks** are refused by default. The agent reads and may run the pull
+  request's code, which could then take the attempt's API key (see
+  [Isolation](#isolation)). `AI_REVIEW_ALLOW_FORKS=true` allows them.
+- **Isolation** is that of the maintenance run: the agent job has the pool
+  and a read-only token, and the job that posts has no keys. What the agent
+  changes is discarded.
+- **Setup**: the secret `AI_KEY_POOL` and `ai-review.yml` on the default
+  branch, from which GitHub runs it. `AI_MAINTENANCE_PROMPT` and
+  `AI_MAINTENANCE_TOKEN` are not used.
+
+On a maintenance pull request, the `/review` comment is not taken for
+feedback. The review itself is, if `AI_MAINTENANCE_TRUSTED_BOTS` lists
+`github-actions[bot]`; the maintenance agent then addresses it.
+
 ## Setup
 
-1. Copy `.github/actions/ai-maintenance/` and
-   `.github/workflows/ai-maintenance.yml` into the repository.
-2. In `ai-maintenance.yml`, adapt the **Repository setup** of the agent
-   step (`container-image`, `container-setup`) to install what the agent
+1. Copy `.github/actions/ai-maintenance/`,
+   `.github/ai-maintenance-setup.sh`, `.github/workflows/ai-maintenance.yml`
+   and, for [reviews on demand](#reviews-on-demand),
+   `.github/workflows/ai-review.yml` into the repository.
+2. Adapt `.github/ai-maintenance-setup.sh`, which both workflows share (and
+   `container-image` in each), to install what the agent
    needs to build and test. The setup script runs as root while the image
    is built, in a throwaway copy of the checkout, and can leave variables
    for the agent in `/etc/ai-maintenance/env` (this repository installs its
@@ -363,7 +413,9 @@ attempt with an ordinary error, which doesn't fall back (unless
 
 ### Variables
 
-All optional (Settings → Secrets and variables → Actions → Variables):
+All optional (Settings → Secrets and variables → Actions → Variables).
+`/review` also uses the routing, fallback, timeout, trusted user and role
+settings:
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -381,6 +433,9 @@ All optional (Settings → Secrets and variables → Actions → Variables):
 | `AI_MAINTENANCE_MAX_OPEN_PRS` | `1` | The nightly run skips while this many maintenance pull requests (from this repository, on the branch prefix: the same rule the watch uses) are open. `0` never skips. |
 | `AI_MAINTENANCE_BRANCH_PREFIX` | `ai-maintenance/` | Branch prefix of maintenance pull requests. |
 | `AI_MAINTENANCE_DRAFT` | `false` | Open pull requests as drafts. |
+| `AI_REVIEW_PROMPT` | [`review-prompt.md`](review-prompt.md) | What `/review` asks the agent to do ([Reviews on demand](#reviews-on-demand)). |
+| `AI_REVIEW_MODELS` | `AI_MAINTENANCE_MODELS` | As `AI_MAINTENANCE_MODELS`, for `/review`. |
+| `AI_REVIEW_ALLOW_FORKS` | `false` | `true` lets `/review` run on pull requests from forks. |
 | `AI_MAINTENANCE_LABELS` | | Comma-separated labels for new pull requests. Labels that don't exist are skipped. |
 
 CLI versions are pinned in `action.yml` (`claude-code-version`,
@@ -478,8 +533,10 @@ Each result is downloaded into a directory named after its artifact.
 | `lib.sh` | Pool and model parsing, routing strategies, aliases, failure classification, scrubbing, the leak scan. |
 | `providers/*.sh` | One adapter per provider. |
 | `preamble.md` | The fixed part of the prompt (unattended-run rules, PR description format). |
+| `review-preamble.md`, `review-prompt.md` | The same for `/review`, and its default prompt. |
+| `review/action.yml`, `review.sh` | Checks a `/review` comment and names the pull request in the prompt. |
 | `watch/action.yml`, `watch.sh` | Polls a pull request for trusted review feedback. |
-| `publish/action.yml`, `publish.sh` | Applies the patch; opens the pull request or pushes and replies. |
+| `publish/action.yml`, `publish.sh` | Applies the patch; opens the pull request, or pushes and replies, or posts a review. |
 | `test/selftest.sh` | Offline self-test with fake adapters, fake `gh` and `docker` commands and a local remote; `--docker` runs attempts in real containers; `--image` builds the repository's sandbox image and runs repository checks in it. |
 
 Run the self-test after changing anything here (it needs bash, git and jq):
@@ -496,8 +553,8 @@ and for the runner's files:
 .github/actions/ai-maintenance/test/selftest.sh --docker
 ```
 
-To check the repository setup, build the sandbox image from the workflow's
-`container-setup` and run repository checks in an attempt there (several
+To check the repository setup, build the sandbox image from
+`.github/ai-maintenance-setup.sh` and run repository checks in an attempt there (several
 minutes):
 
 ```bash

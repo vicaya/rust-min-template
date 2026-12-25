@@ -28,7 +28,11 @@ AI_ROUTING_STRATEGIES="ordered round-robin"
 # case-insensitively against the attempt's log when the attempt fails.
 AI_EXHAUSTED_REGEX='rate[ _-]?limit|too many requests|(^|[^0-9])429([^0-9]|$)|quota|resource[ _]exhausted|credit[ _]balance|billing|overloaded|(^|[^0-9])529([^0-9]|$)|(^|[^0-9])401([^0-9]|$)|unauthori[sz]ed|authentication[ _]error|invalid[ _-]?(x-)?api[ _-]?key|incorrect api key|api key not valid|api_key_invalid|permission[ _]denied|usage limit'
 
-ai_log() { printf '[ai-maintenance] %s\n' "$*" >&2; }
+# With AI_LOG_COPY set (run.sh), the messages also go to that file.
+ai_log() {
+    printf '[ai-maintenance] %s\n' "$*" >&2
+    [ -z "${AI_LOG_COPY:-}" ] || printf '%s\n' "$*" >>"$AI_LOG_COPY"
+}
 
 # ai_normalize_pool JSON -> prints the canonical pool
 #   [{"provider": "claude", "keys": ["k1", ...], "options": {...}}, ...]
@@ -456,6 +460,52 @@ ai_report_effort() { [ -z "${AI_ATTEMPT_DIR:-}" ] || printf '%s\n' "$1" >"$AI_AT
 AI_MAINTENANCE_PR_JQ='def maintenance_pr($repo; $prefix):
     (.head.repo.full_name // "") == $repo and ((.head.ref // "") | startswith($prefix));'
 
+# ai_csv_json LIST -> a comma-separated list as a JSON array, trimmed,
+# lower-cased, without duplicates or empty items.
+ai_csv_json() {
+    jq -nc --arg s "$1" \
+        '$s | split(",") | map(gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(length > 0)) | unique'
+}
+
+# ai_check_trust USERS_JSON ROLES_JSON: fails unless the lists can decide
+# whom to trust: no role below write, and at least a user or a role.
+ai_check_trust() {
+    local bad
+    bad=$(jq -r 'first(.[] | select(. == "none" or . == "read" or . == "pull" or . == "triage")) // empty' <<<"$2")
+    if [ -n "$bad" ]; then
+        ai_log "TRUSTED_ROLES: '$bad' is not a write/maintain/admin role"
+        return 2
+    fi
+    if [ "$(jq length <<<"$1")" -eq 0 ] && [ "$(jq length <<<"$2")" -eq 0 ]; then
+        ai_log "TRUSTED_ROLES must not be empty when TRUSTED_USERS is unset"
+        return 2
+    fi
+}
+
+# ai_login_has_role REPO LOGIN ROLES_JSON: success when LOGIN's *current*
+# repository role, from GitHub's collaborator permission API, is one of
+# ROLES_JSON; status 1 when it is not, 2 when it could not be looked up
+# (callers must treat that as untrusted). author_association is never used:
+# org members and collaborators may only have read or triage access, or may
+# have been demoted. Bots never have a role here.
+ai_login_has_role() {
+    local enc perm
+    # Dot segments would change the API path; the login goes in as a single
+    # URL-encoded segment, so Enterprise Managed User logins (with "_") and
+    # other valid handles reach GitHub safely.
+    case "$2" in '' | . | .. | *"[bot]") return 1 ;; esac
+    enc=$(jq -rn --arg s "$2" '$s | @uri')
+    if ! perm=$(gh api "repos/$1/collaborators/$enc/permission" \
+        --jq 'if type == "object" and (.permission | type == "string") then {permission: (.permission | ascii_downcase), role_name: (.role_name // "" | tostring | ascii_downcase)} else error("unexpected response") end' \
+        2>/dev/null) || ! jq -e 'type == "object" and (.permission | type == "string")' <<<"$perm" >/dev/null 2>&1; then
+        return 2
+    fi
+    jq -e --argjson r "$3" '
+        .role_name as $rn | .permission as $p
+        | ($p == "admin" or $p == "write")
+          and (($rn != "" and any($r[]; . == $rn))
+               or ($p == "admin" and any($r[]; . == "admin")))' <<<"$perm" >/dev/null 2>&1 || return 1
+}
 
 ai_effort_levels_json() { printf '%s' "$AI_EFFORT_LEVELS" | jq -Rc 'split(" ")'; }
 

@@ -1,0 +1,156 @@
+# On-demand AI review (.github/actions/ai-maintenance/README.md, "Reviews on
+# demand").
+#
+# A pull request comment whose first line is "/review <model-key>" has that
+# provider of the key pool (secret AI_KEY_POOL, shared with
+# ai-maintenance.yml), such as claude, gpt or gemini, review the pull
+# request, and posts the result as a review. What the agent is asked to do is
+# the repository variable AI_REVIEW_PROMPT, else the action's
+# review-prompt.md. Only trusted users can ask (AI_MAINTENANCE_TRUSTED_USERS,
+# else AI_MAINTENANCE_TRUSTED_ROLES).
+#
+# Isolation, as in ai-maintenance.yml: the job that holds the keys has a
+# read-only token and runs the agent in a container with a single key; the
+# jobs that can write have no keys and run no agent. issue_comment runs this
+# file, and the action, from the default branch, never the pull request's.
+name: AI review
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+env:
+  ACTION_DIR: _ai-maintenance # trusted copy of the action, from github.sha
+
+jobs:
+  # Who asked, for what? Replies when a trusted user's request can't run.
+  request:
+    name: check the request
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/review')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      status: ${{ steps.request.outputs.status }}
+      model-key: ${{ steps.request.outputs.model-key }}
+      head-sha: ${{ steps.request.outputs.head-sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: ${{ env.ACTION_DIR }}
+          sparse-checkout: .github/actions/ai-maintenance
+          persist-credentials: false
+      - id: request
+        uses: ./_ai-maintenance/.github/actions/ai-maintenance/review
+        with:
+          pr: ${{ github.event.issue.number }}
+          comment-id: ${{ github.event.comment.id }}
+          comment-author: ${{ github.event.comment.user.login }}
+          comment-body: ${{ github.event.comment.body }}
+          trusted-users: ${{ vars.AI_MAINTENANCE_TRUSTED_USERS }}
+          trusted-roles: ${{ vars.AI_MAINTENANCE_TRUSTED_ROLES || 'admin,maintain' }}
+          allow-forks: ${{ vars.AI_REVIEW_ALLOW_FORKS || 'false' }}
+
+  # The agent: API keys, read-only token, the review as an artifact.
+  review:
+    name: agent review
+    needs: request
+    if: needs.request.outputs.status == 'accepted'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    # Asking the same model again replaces a review still under way.
+    # (Per job: at workflow level, any comment would cancel it.)
+    concurrency:
+      group: ai-review-${{ github.event.issue.number }}-${{ needs.request.outputs.model-key }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    outputs:
+      status: ${{ steps.agent.outputs.status }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: ${{ env.ACTION_DIR }}
+          sparse-checkout: .github/actions/ai-maintenance
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: work
+          ref: ${{ needs.request.outputs.head-sha }}
+          fetch-depth: 0 # the base branch too, for the diff
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ai-review-request
+          path: ${{ runner.temp }}/ai-review-request
+      - id: agent
+        timeout-minutes: 165 # before the job's limit, so that it counts as a failure
+        uses: ./_ai-maintenance/.github/actions/ai-maintenance
+        with:
+          task: review
+          provider: ${{ needs.request.outputs.model-key }}
+          key-pool: ${{ secrets.AI_KEY_POOL }}
+          instructions: ${{ vars.AI_REVIEW_PROMPT }}
+          extra-prompt-file: ${{ runner.temp }}/ai-review-request/request.md
+          routing: ${{ vars.AI_MAINTENANCE_ROUTING || 'ordered' }}
+          fallback-on: ${{ vars.AI_MAINTENANCE_FALLBACK_ON || 'exhausted' }}
+          models: ${{ vars.AI_REVIEW_MODELS || vars.AI_MAINTENANCE_MODELS }}
+          attempt-timeout: ${{ vars.AI_MAINTENANCE_ATTEMPT_TIMEOUT || '60m' }}
+          working-directory: work
+          container-image: ubuntu:24.04
+          container-setup-file: ${{ github.workspace }}/_ai-maintenance/.github/ai-maintenance-setup.sh
+          result-artifact: ai-review-result
+
+  # Write access, no API keys, no agent: post the review, or say it failed.
+  publish:
+    name: post the review
+    needs: [request, review]
+    if: >-
+      always() && !cancelled() && needs.request.outputs.status == 'accepted' &&
+      (needs.review.result == 'success' || needs.review.result == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: ${{ env.ACTION_DIR }}
+          sparse-checkout: .github/actions/ai-maintenance
+          persist-credentials: false
+      - if: needs.review.outputs.status == 'reviewed'
+        uses: ./_ai-maintenance/.github/actions/ai-maintenance/publish
+        with:
+          mode: review
+          pr: ${{ github.event.issue.number }}
+          result-artifact: ai-review-result
+      # Why it failed (run.sh); there is none when the job never got that far.
+      - if: needs.review.outputs.status != 'reviewed'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: ai-review-result-failure
+          path: ${{ runner.temp }}/ai-review-failure
+      - if: needs.review.outputs.status != 'reviewed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+          MODEL_KEY: ${{ needs.request.outputs.model-key }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "### The \`$MODEL_KEY\` review did not complete"
+            echo
+            cat "$RUNNER_TEMP/ai-review-failure/failure.md" 2>/dev/null ||
+              echo "The run stopped before the agent could start, or took too long."
+            echo
+            echo "The [workflow run]($RUN_URL) has the full logs. Comment \`/review $MODEL_KEY\` to try again."
+            echo
+            echo "<!-- ai-maintenance -->"
+          } >"$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"

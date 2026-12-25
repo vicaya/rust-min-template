@@ -21,8 +21,15 @@
 # workflow commands suspended, or not at all with private instructions.
 #
 # Environment:
+#   AI_TASK                maintain (default) | review: review the checkout and
+#                          deliver only the agent's final message (status
+#                          reviewed); whatever it changed is discarded
+#   AI_PROVIDER            use only this provider's pool entries (a pool name or
+#                          alias); empty uses the whole pool
 #   AI_KEY_POOL            required, JSON (lib.sh)
-#   AI_INSTRUCTIONS        the maintenance instructions (or AI_INSTRUCTIONS_FILE)
+#   AI_INSTRUCTIONS        the maintenance instructions (or AI_INSTRUCTIONS_FILE);
+#                          for a review the review prompt, which is public
+#                          (default: review-prompt.md next to this file)
 #   AI_PRIVATE_INSTRUCTIONS  true: publish no free-form agent text and no
 #                          transcripts (the instructions stay unpublished)
 #   AI_EXTRA_PROMPT_FILE   optional Markdown appended to the prompt (review feedback);
@@ -36,6 +43,7 @@
 #   AI_SANDBOX_IMAGE       base image of the attempt containers (default ubuntu:24.04)
 #   AI_SANDBOX_SETUP       shell script run as root while building the image,
 #                          in a throwaway copy of the checkout (repository tools)
+#   AI_SANDBOX_SETUP_FILE  a file holding that script, instead of AI_SANDBOX_SETUP
 #   AI_STATE_DIR           scratch directory outside the checkout, the
 #                          runner's own (or sticky, like /tmp); each invocation
 #                          works in a fresh, owner-only directory under it
@@ -43,13 +51,15 @@
 #   AI_KEEP_RAW_STATE      true keeps the raw files (prompt, attempts, tools)
 #                          after the run, for debugging; by default only the
 #                          sanitized output is left
+#   AI_FAILURE_FILE        where to write, when the run fails, why it did
+#                          (Markdown, secrets withheld), for a public comment
 #   AI_EXTRA_PROTECTED_PATHS  optional whitespace-separated path prefixes
 #                          refused in addition to .github/workflows/
 #   AI_PROVIDERS_DIR       adapter directory (default: providers/ next to this file)
 #
 # Exit status: 0 when an agent finished (with or without changes), 1 when
 # every candidate failed, 2 on a configuration error. Outputs (to
-# GITHUB_OUTPUT when set): status=changed|unchanged|failed, provider,
+# GITHUB_OUTPUT when set): status=changed|unchanged|reviewed|failed, provider,
 # model, effort (the one the CLI used), title, summary-file, result-dir,
 # logs-dir, logs-complete (false when a log could not be published),
 # base-sha, state-dir (this invocation's own directory).
@@ -64,6 +74,76 @@ endgroup() { if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "::endgroup::"; fi; 
 out() { [ -n "${GITHUB_OUTPUT:-}" ] && printf '%s=%s\n' "$1" "$2" >>"$GITHUB_OUTPUT"; return 0; }
 
 # --- configuration --------------------------------------------------------
+failure_file=${AI_FAILURE_FILE:-} failure='' state='' secrets_file='' attempts='' n=0
+image_tag='' image_built='' AI_LOG_COPY=''
+if [ -n "$failure_file" ]; then
+    mkdir -p "$(dirname "$failure_file")" && rm -f -- "$failure_file" || exit 2
+    AI_LOG_COPY=$(mktemp) || exit 2
+fi
+# Why the run failed, for people who see only the comment: the last message
+# of this script (or $failure instead, where that message is no help or
+# could quote a secret), the attempts, and the end of the last one's error
+# output. That comes from the scrubbed logs, shown as an indented code block, so
+# nothing in it is rendered.
+# shellcheck disable=SC2329 # invoked by the EXIT trap
+report_failure() {
+    local why=$failure src='' i f
+    [ -n "$why" ] || why=$(tail -n 1 "$AI_LOG_COPY")
+    {
+        printf '**Reason:** %s\n' "${why:-the run stopped before any attempt}"
+        if [ -n "$attempts" ] && [ -s "$attempts" ]; then
+            printf '\n| # | provider | key | model | result |\n|---|---|---|---|---|\n'
+            jq -r '{exhausted: "quota, rate limit, billing, overload or a rejected key",
+                    failed: "error from the agent or its API", timeout: "over the time limit",
+                    "install-failed": "its CLI could not be installed",
+                    unsupported: "no adapter for this provider"} as $why
+                | "| \(input_line_number) | \(.provider) | #\(.key + 1) | "
+                  + ([.model, .effort] | map(select(. != "")) | join(" ") | if . == "" then "default" else . end)
+                  + " | \(.result)" + (if $why[.result] then ": \($why[.result])" else "" end) + " |"' "$attempts"
+            if [ "$(tail -n 1 "$attempts" | jq -r .result)" != success ]; then
+                for ((i = n; i > 0 && ${#src} == 0; i--)); do
+                    for f in error.txt attempt.log install.log; do
+                        f=$state/logs/attempt-$i/$f
+                        if [ -f "$f" ] && grep -q '[^[:space:]]' "$f"; then src=$f; break; fi
+                    done
+                done
+            fi
+            if [ -n "$src" ]; then
+                printf '\nLast error output:\n\n'
+                sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$src" | tr -d '\000-\010\013-\037\177' | grep '[^[:space:]]' |
+                    tail -n 15 | tail -c 2000 | iconv -c -f UTF-8 -t UTF-8 | sed 's/^/    /'
+            fi
+        fi
+    } >"$AI_LOG_COPY.md"
+    if [ -n "$secrets_file" ] && [ -f "$secrets_file" ]; then
+        ai_scrub "$secrets_file" <"$AI_LOG_COPY.md" >"$failure_file" || rm -f -- "$failure_file"
+    else
+        cat "$AI_LOG_COPY.md" >"$failure_file"
+    fi
+}
+# shellcheck disable=SC2329 # invoked by the EXIT trap
+finish() {
+    local rc=$?
+    if [ -n "$failure_file" ]; then
+        [ "$rc" -eq 0 ] || report_failure
+        rm -f -- "$AI_LOG_COPY" "$AI_LOG_COPY.md"
+    fi
+    [ -z "$state" ] || cleanup
+}
+trap finish EXIT
+
+task=${AI_TASK:-maintain}
+case "$task" in
+    maintain) preamble=$here/preamble.md heading='Maintenance instructions' ;;
+    review)
+        preamble=$here/review-preamble.md heading='Review instructions'
+        [ -n "${AI_INSTRUCTIONS_FILE:-}" ] || AI_INSTRUCTIONS_FILE=$here/review-prompt.md
+        # A review is the agent's own text: there is nothing else to publish.
+        [ "${AI_PRIVATE_INSTRUCTIONS:-false}" = false ] ||
+            { ai_log "AI_PRIVATE_INSTRUCTIONS does not apply to reviews"; exit 2; }
+        ;;
+    *) ai_log "AI_TASK must be maintain or review"; exit 2 ;;
+esac
 pool_raw=${AI_KEY_POOL:-}
 instructions=${AI_INSTRUCTIONS:-}
 if [ -z "$instructions" ] && [ -n "${AI_INSTRUCTIONS_FILE:-}" ]; then
@@ -72,10 +152,30 @@ fi
 unset AI_KEY_POOL AI_INSTRUCTIONS GH_TOKEN GITHUB_TOKEN
 
 [ -n "$pool_raw" ] || { ai_log "AI_KEY_POOL is empty: set the repository secret"; exit 2; }
+setup_script=${AI_SANDBOX_SETUP:-}
+if [ -n "${AI_SANDBOX_SETUP_FILE:-}" ]; then
+    setup_script=$(cat -- "$AI_SANDBOX_SETUP_FILE") || { ai_log "cannot read the container setup file"; exit 2; }
+fi
 [ -n "$instructions" ] || { ai_log "no maintenance instructions: set the instructions secret"; exit 2; }
 
-pool=$(ai_normalize_pool "$pool_raw") || exit 2
+pool=$(ai_normalize_pool "$pool_raw") || {
+    # The log says more; a malformed pool's provider names may be keys.
+    # shellcheck disable=SC2016 # Markdown code, not a command
+    failure='the secret `AI_KEY_POOL` is not a valid key pool'
+    exit 2
+}
 pool_raw=
+# The entries the run may use. The whole pool stays in $pool: every key in
+# it is withheld from what is published, whichever provider runs.
+only=''
+if [ -n "${AI_PROVIDER:-}" ]; then
+    only=$(ai_canonical_provider "${AI_PROVIDER,,}")
+    found=''
+    while IFS= read -r p; do
+        [ "$(ai_canonical_provider "$p")" != "$only" ] || found=1
+    done < <(jq -r '.[].provider' <<<"$pool")
+    [ -n "$found" ] || { ai_log "the key pool has no provider '$(ai_printable "$AI_PROVIDER")'"; exit 2; }
+fi
 providers_dir=$(cd "${AI_PROVIDERS_DIR:-$here/providers}" && pwd) || exit 2
 
 # adapter_var ADAPTER NAME -> a setting the adapter declares; fails when
@@ -106,7 +206,10 @@ done <<<"$pool_providers"
 { pool_keys=$(ai_all_keys "$pool") && ai_string_array "$pool_keys"; } || withheld_failed "the pool's keys"
 { option_secrets=$(ai_option_secrets "$pool" "$declared") && ai_string_array "$option_secrets"; } ||
     withheld_failed "the credentials in the pool's options"
-{ fragments=$(ai_secret_fragments "$instructions") && ai_string_array "$fragments"; } || withheld_failed "the instructions"
+# The review prompt is public, so a review may quote it.
+withheld_text=$instructions
+[ "$task" != review ] || withheld_text=''
+{ fragments=$(ai_secret_fragments "$withheld_text") && ai_string_array "$fragments"; } || withheld_failed "the instructions"
 { credentials=$(printf '%s\n%s\n' "$pool_keys" "$option_secrets" | jq -cs '.[0] + .[1] | unique') &&
     ai_string_array "$credentials"; } || withheld_failed "the credentials"
 # The change checks scan for one-line patterns (keys: with the forms the
@@ -242,8 +345,7 @@ secrets_file=$state/secrets.json
 # the tools) is removed, write-protected files included. AI_KEEP_RAW_STATE
 # keeps that rest for debugging, but never the file listing every key nor
 # an attempt's pool options, which no diagnosis needs.
-image_tag='' image_built=''
-# shellcheck disable=SC2329 # invoked by the EXIT trap
+# shellcheck disable=SC2329 # invoked by finish, on exit
 cleanup() {
     [ -z "$image_built" ] || docker image rm -f "$image_tag" >/dev/null 2>&1
     rm -f "$secrets_file"
@@ -257,7 +359,6 @@ cleanup() {
         rm -rf "$p"
     done
 }
-trap cleanup EXIT
 (umask 077 && printf '%s' "$secrets" >"$secrets_file") || exit 2
 # One tools directory per provider, created by this run.
 tools_root=$state/tools
@@ -285,7 +386,7 @@ image_tag=ai-maintenance-agent:${GITHUB_RUN_ID:-local}-$$
 build_image() {
     local ctx=$state/image
     rm -rf "$ctx" && mkdir -p "$ctx" || return 1
-    printf '%s\n' "${AI_SANDBOX_SETUP:-}" >"$ctx/setup.sh"
+    printf '%s\n' "$setup_script" >"$ctx/setup.sh"
     # The setup script runs in a throwaway, writable copy of the checkout
     # at /repo (for files such as rust-toolchain.toml) and may leave
     # KEY=VALUE lines in /etc/ai-maintenance/env for the attempts.
@@ -354,8 +455,8 @@ prompt=$prompt_dir/prompt.md
 # rules), the instructions or the review feedback would send the agent
 # off without them.
 if ! {
-    cat "$here/preamble.md" &&
-        printf '\n## Maintenance instructions\n\n%s\n' "$instructions" &&
+    cat "$preamble" &&
+        printf '\n## %s\n\n%s\n' "$heading" "$instructions" &&
         if [ -n "$feedback" ]; then printf '\n%s\n' "$feedback"; fi
 } >"$prompt"; then
     ai_log "could not write the prompt; no attempt was made"
@@ -416,8 +517,9 @@ uncaptured=()
 declare -A install_failed=() installed=()
 while IFS=$'\t' read -r entry keyidx provider; do
     [ -n "$entry" ] || continue
-    n=$((n + 1))
     adapter_name=$(ai_canonical_provider "$provider")
+    [ -z "$only" ] || [ "$adapter_name" = "$only" ] || continue
+    n=$((n + 1))
     adapter=$providers_dir/$adapter_name.sh
     label="${provider}[$((keyidx + 1))]"
     if [ ! -f "$adapter" ]; then
@@ -611,6 +713,13 @@ if [ -z "$winner" ]; then
     exit 1
 fi
 
+# A review is its text: without one there is nothing to deliver.
+if [ "$task" = review ] && { ! ai_regular_file "$final" || ! grep -q '[^[:space:]]' "$summary"; }; then
+    ai_log "the agent finished without writing a review"
+    out status failed
+    exit 1
+fi
+
 result_dir=$state/result
 rm -rf "$result_dir" && mkdir -p "$result_dir"
 refuse() {
@@ -624,72 +733,77 @@ refuse() {
 title=$(sed -e 's/^#* *//' -e 's/[[:space:]]*$//' "$summary" | grep -m1 -v '^$' | tr -d '[:cntrl:]' | cut -c1-72)
 [ -n "$title" ] || title="Nightly maintenance"
 
-# The result travels to the pull-request job as files: the agent's work as
-# one binary patch against the base commit (its own commits and anything
-# left uncommitted), the scrubbed final message, and metadata. The patch
-# is made in a container without a key or network, from the agent's tree.
-export_dir=$state/export
-rm -rf "$export_dir" && mkdir -p "$export_dir" && own "$export_dir"
-container_args "ai-maintenance-${GITHUB_RUN_ID:-local}-$$-export" "$winner_dir/tree"
-docker_args+=(--network none -v "$winner_dir/tree:$winner_dir/tree" -v "$export_dir:$export_dir"
-    "$image_tag" bash "$here/export.sh" "$base" "$export_dir/changes.patch")
-# The export runs git on the agent's tree, whose configuration can run
-# commands: its output is captured like the agent's.
-if ! docker "${docker_args[@]}" >"$state/export.log" 2>&1; then
-    [ "$private" = true ] || show_capture "$state/export.log" >&2
-    refuse "the changes could not be exported"
-fi
-ai_regular_file "$export_dir/changes.patch" || refuse "the export left no patch"
-if [ -s "$export_dir/changes.patch" ]; then
-    status=changed
-    cp "$export_dir/changes.patch" "$result_dir/changes.patch"
-    # Check what will be published, byte for byte: apply the patch to a
-    # copy of the checkout, as publish.sh will, and scan the patch and
-    # every added or modified file's new contents (binary files are
-    # encoded in the patch text). A scan that fails refuses as well.
-    { ai_contains_key "$keys" "$result_dir/changes.patch" || ai_contains_text "$credential_texts" "$result_dir/changes.patch"; } &&
-        refuse "the patch contains an API key or credential from the pool"
-    # Private instructions: the change may not quote a line of them either
-    # (in its text, a file's contents or a file name).
-    quoted='[]' quoted_whole='[]'
-    if [ "$private" = true ]; then
-        quoted=$(ai_scan_fragments "$secrets")
-        quoted_whole=$(ai_scan_texts "$secrets")
-    fi
-    ai_contains_key "$quoted" "$result_dir/changes.patch" && refuse "the patch quotes the private instructions"
-    verify=$state/verify
-    { rm -rf "$verify" && cp -a "$top/." "$verify" && git -C "$verify" update-index -q --refresh; } ||
-        refuse "no copy to check the changes in"
-    git -C "$verify" apply --index --binary --whitespace=nowarn "$result_dir/changes.patch" >/dev/null 2>&1 ||
-        refuse "the exported patch does not apply to $base"
-    # Workflow files run with the repository's secrets once pushed: they
-    # are never part of a maintenance change (README, Limits).
-    git -C "$verify" diff --cached --name-only -z --no-renames "$base" >"$state/names" ||
-        refuse "could not list the changed files"
-    # The names as published, byte for byte (the patch may quote them):
-    # checked before any of them is logged.
-    { ai_contains_key "$keys" "$state/names" || ai_contains_text "$credential_texts" "$state/names"; } &&
-        refuse "a changed file's name contains an API key or credential from the pool"
-    { ai_contains_key "$quoted" "$state/names" || ai_contains_text "$quoted_whole" "$state/names"; } &&
-        refuse "a changed file's name quotes the private instructions"
-    while IFS= read -r -d '' path; do
-        ai_protected_path "$path" && refuse "the changes touch $(ai_printable "$path") (under $(ai_protected_paths))"
-    done <"$state/names"
-    changed=$state/changed
-    git -C "$verify" diff --cached --raw -z --no-abbrev --no-renames --diff-filter=AMT "$base" >"$changed" ||
-        refuse "could not list the changed files"
-    while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
-        sha=$(cut -d' ' -f4 <<<"$meta")
-        git -C "$verify" cat-file blob "$sha" >"$state/blob" ||
-            refuse "could not read the new contents of $(ai_printable "$path")"
-        { ai_contains_key "$keys" "$state/blob" || ai_contains_text "$credential_texts" "$state/blob"; } &&
-            refuse "$(ai_printable "$path") contains an API key or credential from the pool"
-        { ai_contains_key "$quoted" "$state/blob" || ai_contains_text "$quoted_whole" "$state/blob"; } &&
-            refuse "a changed file quotes the private instructions"
-    done <"$changed"
-    rm -rf "$verify" "$state/blob" "$changed" "$state/names"
+if [ "$task" = review ]; then
+    # Nothing of the agent's tree is read or published.
+    status=reviewed
 else
-    status=unchanged
+    # The result travels to the pull-request job as files: the agent's work as
+    # one binary patch against the base commit (its own commits and anything
+    # left uncommitted), the scrubbed final message, and metadata. The patch
+    # is made in a container without a key or network, from the agent's tree.
+    export_dir=$state/export
+    rm -rf "$export_dir" && mkdir -p "$export_dir" && own "$export_dir"
+    container_args "ai-maintenance-${GITHUB_RUN_ID:-local}-$$-export" "$winner_dir/tree"
+    docker_args+=(--network none -v "$winner_dir/tree:$winner_dir/tree" -v "$export_dir:$export_dir"
+        "$image_tag" bash "$here/export.sh" "$base" "$export_dir/changes.patch")
+    # The export runs git on the agent's tree, whose configuration can run
+    # commands: its output is captured like the agent's.
+    if ! docker "${docker_args[@]}" >"$state/export.log" 2>&1; then
+        [ "$private" = true ] || show_capture "$state/export.log" >&2
+        refuse "the changes could not be exported"
+    fi
+    ai_regular_file "$export_dir/changes.patch" || refuse "the export left no patch"
+    if [ -s "$export_dir/changes.patch" ]; then
+        status=changed
+        cp "$export_dir/changes.patch" "$result_dir/changes.patch"
+        # Check what will be published, byte for byte: apply the patch to a
+        # copy of the checkout, as publish.sh will, and scan the patch and
+        # every added or modified file's new contents (binary files are
+        # encoded in the patch text). A scan that fails refuses as well.
+        { ai_contains_key "$keys" "$result_dir/changes.patch" || ai_contains_text "$credential_texts" "$result_dir/changes.patch"; } &&
+            refuse "the patch contains an API key or credential from the pool"
+        # Private instructions: the change may not quote a line of them either
+        # (in its text, a file's contents or a file name).
+        quoted='[]' quoted_whole='[]'
+        if [ "$private" = true ]; then
+            quoted=$(ai_scan_fragments "$secrets")
+            quoted_whole=$(ai_scan_texts "$secrets")
+        fi
+        ai_contains_key "$quoted" "$result_dir/changes.patch" && refuse "the patch quotes the private instructions"
+        verify=$state/verify
+        { rm -rf "$verify" && cp -a "$top/." "$verify" && git -C "$verify" update-index -q --refresh; } ||
+            refuse "no copy to check the changes in"
+        git -C "$verify" apply --index --binary --whitespace=nowarn "$result_dir/changes.patch" >/dev/null 2>&1 ||
+            refuse "the exported patch does not apply to $base"
+        # Workflow files run with the repository's secrets once pushed: they
+        # are never part of a maintenance change (README, Limits).
+        git -C "$verify" diff --cached --name-only -z --no-renames "$base" >"$state/names" ||
+            refuse "could not list the changed files"
+        # The names as published, byte for byte (the patch may quote them):
+        # checked before any of them is logged.
+        { ai_contains_key "$keys" "$state/names" || ai_contains_text "$credential_texts" "$state/names"; } &&
+            refuse "a changed file's name contains an API key or credential from the pool"
+        { ai_contains_key "$quoted" "$state/names" || ai_contains_text "$quoted_whole" "$state/names"; } &&
+            refuse "a changed file's name quotes the private instructions"
+        while IFS= read -r -d '' path; do
+            ai_protected_path "$path" && refuse "the changes touch $(ai_printable "$path") (under $(ai_protected_paths))"
+        done <"$state/names"
+        changed=$state/changed
+        git -C "$verify" diff --cached --raw -z --no-abbrev --no-renames --diff-filter=AMT "$base" >"$changed" ||
+            refuse "could not list the changed files"
+        while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+            sha=$(cut -d' ' -f4 <<<"$meta")
+            git -C "$verify" cat-file blob "$sha" >"$state/blob" ||
+                refuse "could not read the new contents of $(ai_printable "$path")"
+            { ai_contains_key "$keys" "$state/blob" || ai_contains_text "$credential_texts" "$state/blob"; } &&
+                refuse "$(ai_printable "$path") contains an API key or credential from the pool"
+            { ai_contains_key "$quoted" "$state/blob" || ai_contains_text "$quoted_whole" "$state/blob"; } &&
+                refuse "a changed file quotes the private instructions"
+        done <"$changed"
+        rm -rf "$verify" "$state/blob" "$changed" "$state/names"
+    else
+        status=unchanged
+    fi
 fi
 cp "$summary" "$result_dir/summary.md"
 jq -n --arg status "$status" --arg provider "$winner" --arg model "$winner_model" --arg effort "$winner_effort" \

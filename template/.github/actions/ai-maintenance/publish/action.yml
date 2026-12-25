@@ -6,7 +6,7 @@ description: >-
 
 inputs:
   mode:
-    description: create or update.
+    description: create, update, or review (post the agent's message as a review of the pull request).
     required: true
   github-token:
     description: >-
@@ -18,7 +18,7 @@ inputs:
     description: Checkout of the commit the agent started from (create) or of the PR branch (update).
     default: .
   pr:
-    description: "update: the pull request number."
+    description: "update, review: the pull request number."
     default: ""
   round:
     description: "update: the review round."
