@@ -9,3 +9,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Must match the Verus release pinned in scripts/verus.sh, so they are
+      # upgraded together by hand.
+      - dependency-name: vstd

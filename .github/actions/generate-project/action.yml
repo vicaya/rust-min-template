@@ -19,12 +19,17 @@ runs:
         cd "$PROJECT_DIR"
         set -x
         grep -qx "name = \"$PROJECT_NAME\"" Cargo.toml
+        grep -qx "name = \"$PROJECT_NAME\"" Cargo.lock
+        if grep -qx Cargo.lock .gitignore; then exit 1; fi
         grep -qx "# $PROJECT_NAME" README.md
         grep -qF "https://github.com/vicaya/$PROJECT_NAME/actions/workflows/ci.yml/badge.svg?branch=main" README.md
         grep -qF "https://github.com/vicaya/$PROJECT_NAME/raw/badges/main/tests.svg" README.md
         grep -qF "https://github.com/vicaya/$PROJECT_NAME/raw/badges/main/coverage.svg" README.md
         cmp scripts/ci/publish-badges.sh "$GITHUB_WORKSPACE/template/scripts/ci/publish-badges.sh"
         cmp scripts/ci/docs-only.sh "$GITHUB_WORKSPACE/template/scripts/ci/docs-only.sh"
+        cmp scripts/ci/test-badges.sh "$GITHUB_WORKSPACE/template/scripts/ci/test-badges.sh"
+        cmp scripts/verus.sh "$GITHUB_WORKSPACE/template/scripts/verus.sh"
+        cmp .github/actions/rust/action.yml "$GITHUB_WORKSPACE/template/.github/actions/rust/action.yml"
         grep -qx "Copyright $(date +%Y) Sky Computing LLC" LICENSE
         test -f .github/workflows/ci.yml
         cmp .github/workflows/ai-maintenance.yml "$GITHUB_WORKSPACE/template/.github/workflows/ai-maintenance.yml"

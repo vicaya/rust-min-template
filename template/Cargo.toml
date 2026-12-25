@@ -4,7 +4,16 @@ version = "0.1.0"
 edition = "2024"
 description = "A minimal Rust crate."
 readme = "README.md"
-license-file = "LICENSE"
-rust-version = "1.100.1"
+license = "FSL-1.1-ALv2"
+rust-version = "1.101.0"
 
 [dependencies]
+# Must match the Verus release pinned in scripts/verus.sh.
+vstd = "=0.0.0-2026-12-20-0236"
+
+[package.metadata.verus]
+verify = true
+
+[lints.rust]
+# Set by `cargo verus`; `#[cfg(not(verus_only))]` hides code from it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }

@@ -28,7 +28,8 @@
 # branch and pushed with a plain fast-forward. If the push is rejected
 # because another publication landed meanwhile, the tip is fetched again
 # and the files are regenerated on top of it; nothing is ever rebased or
-# merged. Environment:
+# merged. A push that fails for any other reason is reported and not
+# retried. Tests: scripts/ci/test-badges.sh. Environment:
 #   BADGES_REMOTE    git remote to push to (default: origin)
 #   BADGES_BRANCH    branch that holds the badges (default: badges)
 #   BADGES_ATTEMPTS  push attempts before giving up (default: 5)
@@ -78,10 +79,20 @@ source_is_current() {
 }
 source_is_current
 
-percent=$(jq '.data[0].totals.lines.percent' "$summary_json" | awk '{printf "%.1f", $1}')
-passed=$(grep -E '^test result: ok\.' "$coverage_log" \
-    | sed -E 's/^test result: ok\. ([0-9]+) passed.*/\1/' \
-    | awk '{s += $1} END {print s + 0}')
+# The inputs come from a job that runs project code, and their formats can
+# change. A figure that is missing or out of range is an error, so it is
+# never published as 0.
+if ! percent=$(jq -er '.data[0].totals.lines.percent
+        | select(type == "number" and . >= 0 and . <= 100)' "$summary_json"); then
+    echo "publish-badges: no usable line percentage in $summary_json" >&2
+    exit 1
+fi
+percent=$(LC_ALL=C printf '%.1f' "$percent")
+if ! passed=$(sed -nE 's/^test result: ok\. ([0-9]+) passed.*/\1/p' "$coverage_log" \
+    | awk '{s += $1} END {if (NR == 0) exit 1; print s}'); then
+    echo "publish-badges: no test results in $coverage_log" >&2
+    exit 1
+fi
 whole=${percent%.*}
 if [ "$whole" -ge 90 ]; then color=brightgreen
 elif [ "$whole" -ge 80 ]; then color=green
@@ -104,6 +115,7 @@ work=
 cleanup() {
     if [ -n "$work" ]; then
         git worktree remove --force "$work" 2>/dev/null || rm -rf "$work"
+        rm -f "$work.push"
     fi
     git worktree prune 2>/dev/null || true
 }
@@ -148,8 +160,9 @@ while :; do
     mkdir -p "$out"
     sh "$here/badge.sh" coverage "${percent}%" "$color" > "$out/coverage.svg"
     sh "$here/badge.sh" tests "$passed passed" brightgreen > "$out/tests.svg"
-    printf '{"branch":"%s","commit":"%s","lines_percent":%s,"tests_passed":%s}\n' \
-        "$branch" "$sha" "$percent" "$passed" > "$out/summary.json"
+    jq -nc --arg branch "$branch" --arg commit "$sha" \
+        --argjson lines_percent "$percent" --argjson tests_passed "$passed" \
+        '$ARGS.named' > "$out/summary.json"
 
     git -C "$work" add -A
     if git -C "$work" diff --cached --quiet; then
@@ -158,12 +171,23 @@ while :; do
     fi
     git -C "$work" commit -q -m "badges: $branch at $sha (${percent}% lines, ${passed} tests)"
     source_is_current
-    if git -C "$work" push -q "$remote" "HEAD:refs/heads/$badges_branch" 2>/dev/null; then
+    if LC_ALL=C git -C "$work" push -q "$remote" "HEAD:refs/heads/$badges_branch" 2>"$work.push"; then
         echo "published $branch to $remote/$badges_branch (coverage ${percent}%, ${passed} tests, commit $sha, attempt $n)"
         exit 0
     fi
+    # Only losing a race is worth another attempt. Git reports it as
+    # "[rejected]" when the remote had already moved, and as "cannot lock
+    # ref" or, since 2.51, "incorrect old value provided" when it moved
+    # during the push. Anything else, such as a missing permission or a
+    # protected branch, would fail again.
+    if ! grep -qE '\[rejected\]|cannot lock ref|incorrect old value provided' "$work.push"; then
+        echo "publish-badges: push to $remote/$badges_branch failed:" >&2
+        cat "$work.push" >&2
+        exit 1
+    fi
     if [ "$n" -ge "$attempts" ]; then
         echo "publish-badges: push rejected $n times; giving up" >&2
+        cat "$work.push" >&2
         exit 1
     fi
     echo "publish-badges: push rejected (another publication landed); regenerating on the new tip"
