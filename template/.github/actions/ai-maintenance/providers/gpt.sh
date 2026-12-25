@@ -5,7 +5,9 @@
 # `codex exec`, which OpenAI blocks on API-credit-enrolled organizations).
 # Pool options: "model" ("<model> [effort]": --provider openai --model,
 # --thinking; clamped levels are reported via ai_report_effort), "base_url"
-# (written to an owner-only models.json and removed after the run).
+# (written to an owner-only models.json and removed after the run),
+# "federation" (../federation.sh): a short-lived access token, which Pi reads
+# from its file for every request. openrouter.sh builds on this adapter.
 # Version: PI_VERSION (npm @earendil-works/pi-coding-agent).
 
 # shellcheck disable=SC2034 # read by run.sh
@@ -14,6 +16,10 @@ PROVIDER_EXHAUSTED_REGEX='insufficient_quota|exceeded your current quota|credit_
 PROVIDER_INSTALL_ENV='PI_VERSION'
 # shellcheck disable=SC2034 # read by run.sh
 PROVIDER_TRANSCRIPT=pi.jsonl
+# shellcheck disable=SC2034 # read by run.sh
+PROVIDER_FEDERATION=openai
+# Pi's name for the provider; its key is in <NAME>_API_KEY.
+PI_PROVIDER=openai
 
 gpt_dir() { printf '%s/pi' "$AI_TOOLS_DIR"; }
 
@@ -30,8 +36,14 @@ provider_run() {
     (umask 077 && mkdir -p "$agent_dir")
     # Pass base_url through an owner-only models.json, reading options on
     # stdin so gateway credentials never appear in process arguments.
-    if jq -e '(.base_url // "") != ""' >/dev/null <<<"$options"; then
-        (umask 077 && jq -c '{providers: {openai: {baseUrl: .base_url}}}' <<<"$options" >"$agent_dir/models.json")
+    # A command there runs for every request, so a replaced credential file
+    # is followed; authHeader sends the token as "Authorization: Bearer" for
+    # every kind of API (Pi would use x-api-key for some).
+    if [ -n "${AI_CREDENTIAL_FILE:-}" ] || jq -e '(.base_url // "") != ""' >/dev/null <<<"$options"; then
+        (umask 077 && jq -c --arg p "$PI_PROVIDER" --arg file "${AI_CREDENTIAL_FILE:-}" '
+            {providers: {($p): ((if (.base_url // "") != "" then {baseUrl: .base_url} else {} end)
+                + (if $file != "" then {apiKey: "!cat \($file | @sh)", authHeader: true} else {} end))}}' \
+            <<<"$options" >"$agent_dir/models.json")
     fi
     # The container is the sandbox. Disable extensions, MCP and untrusted
     # project-local config (--no-approve still loads AGENTS.md); --offline
@@ -39,18 +51,20 @@ provider_run() {
     local -a args=(--mode json --no-session --no-extensions --no-mcp --no-approve
         --agent-dir "$agent_dir" --offline)
     # Pi requires --model whenever --provider is given; without a model,
-    # exporting only OPENAI_API_KEY selects Pi's default OpenAI model.
-    [ -n "$model" ] && args+=(--provider openai --model "${model#openai/}")
+    # the only provider with a key selects its default model.
+    [ "$PI_PROVIDER" != openai ] || model=${model#openai/}
+    [ -n "$model" ] && args+=(--provider "$PI_PROVIDER" --model "$model")
     [ -n "$effort" ] && args+=(--thinking "$effort")
     # Only the pool key may authenticate; drop any other provider keys so
-    # Pi always routes through OpenAI with this attempt's key. The prompt
+    # Pi always routes through this provider with this attempt's key. The prompt
     # goes on standard input, never in process arguments.
     (
         unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_OAUTH_TOKEN \
             CLAUDE_CODE_OAUTH_TOKEN GEMINI_API_KEY GOOGLE_API_KEY \
             OPENROUTER_API_KEY AZURE_OPENAI_API_KEY AZURE_OPENAI_BASE_URL \
-            OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_PROJECT_ID CODEX_API_KEY
-        export OPENAI_API_KEY="$key" PI_OFFLINE=1
+            OPENAI_API_KEY OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_PROJECT_ID CODEX_API_KEY
+        [ -n "${AI_CREDENTIAL_FILE:-}" ] || export "${PI_PROVIDER^^}_API_KEY=$key"
+        export PI_OFFLINE=1
         exec "$(gpt_dir)/node_modules/.bin/pi" "${args[@]}" <"$prompt"
     ) |
         tee "$stream" |

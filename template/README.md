@@ -66,7 +66,8 @@ a local repository.
 
 An optional nightly AI maintenance workflow
 (`.github/workflows/ai-maintenance.yml`, `.github/actions/ai-maintenance/`)
-runs a coding agent in per-attempt containers using an ordered key pool,
+runs a coding agent in per-attempt containers using an ordered key pool (API
+keys, or short-lived credentials from GitHub ID tokens),
 opens pull requests from a separate keyless job, and follows up on trusted
 review feedback. With the same key pool, a trusted user's
 `/review <model-key>` comment (such as `/review claude`) on a pull request

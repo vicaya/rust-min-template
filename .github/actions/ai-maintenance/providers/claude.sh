@@ -1,7 +1,9 @@
 # shellcheck shell=bash
 # Provider "claude": Claude Code CLI (`claude -p`) with an Anthropic API key.
 # Pool options: "model" ("<model> [effort]": --model, --effort), "base_url"
-# (ANTHROPIC_BASE_URL, for a gateway).
+# (ANTHROPIC_BASE_URL, for a gateway), "federation" (../federation.sh): the
+# CLI exchanges the ID token in the attempt's credential file for an access
+# token, and does so again, reading the file anew, before that one expires.
 # Version: CLAUDE_CODE_VERSION (npm @anthropic-ai/claude-code).
 
 # shellcheck disable=SC2034 # read by run.sh
@@ -10,6 +12,8 @@ PROVIDER_EXHAUSTED_REGEX='credit balance is too low|rate_limit_error|overloaded_
 PROVIDER_INSTALL_ENV='CLAUDE_CODE_VERSION'
 # shellcheck disable=SC2034 # read by run.sh
 PROVIDER_TRANSCRIPT=claude.jsonl
+# shellcheck disable=SC2034 # read by run.sh
+PROVIDER_FEDERATION=anthropic
 
 claude_dir() { printf '%s/claude' "$AI_TOOLS_DIR"; }
 
@@ -28,6 +32,13 @@ provider_run() {
     mkdir -p "$AI_ATTEMPT_DIR/claude-config"
     local -a extra=()
     [ -n "$base_url" ] && extra+=(ANTHROPIC_BASE_URL="$base_url")
+    if [ -n "${AI_CREDENTIAL_FILE:-}" ]; then
+        extra+=(ANTHROPIC_IDENTITY_TOKEN_FILE="$AI_CREDENTIAL_FILE")
+        local setting
+        while IFS= read -r setting; do extra+=("$setting"); done < <(jq -r '.federation
+            | {federation_rule_id, organization_id, workspace_id, service_account_id}
+            | to_entries[] | select(.value) | "ANTHROPIC_\(.key | ascii_upcase)=\(.value)"' <<<"$options")
+    fi
     # Claude Code refuses to skip permissions as root outside a sandbox;
     # a root self-hosted runner is the sandbox here.
     [ "$(id -u)" = 0 ] && extra+=(IS_SANDBOX=1)
@@ -37,10 +48,12 @@ provider_run() {
     # account on the host). The JSON stream is kept for the log; a readable
     # trace goes to stdout.
     (
-        unset ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_BASE_URL \
-            CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX
+        unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_BASE_URL \
+            CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX ANTHROPIC_PROFILE ANTHROPIC_IDENTITY_TOKEN
         [ "${#extra[@]}" -eq 0 ] || export "${extra[@]}"
-        export ANTHROPIC_API_KEY="$key" CLAUDE_CONFIG_DIR="$AI_ATTEMPT_DIR/claude-config" \
+        # A key would take precedence over the federation settings.
+        [ -n "${AI_CREDENTIAL_FILE:-}" ] || export ANTHROPIC_API_KEY="$key"
+        export CLAUDE_CONFIG_DIR="$AI_ATTEMPT_DIR/claude-config" \
             DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
         exec "$(claude_dir)/node_modules/.bin/claude" "${args[@]}" <"$prompt"
     ) |

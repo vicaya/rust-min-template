@@ -4,7 +4,9 @@ A nightly GitHub Actions workflow that hands a coding agent your maintenance
 instructions, opens a pull request with the result, and follows up on the
 review until it goes quiet. The agent and its API key come from an ordered
 **key pool** covering several providers, so an exhausted key or provider
-falls through to the next one.
+falls through to the next one. Instead of a stored key, an entry can use a
+[short-lived credential](#short-lived-credentials) that the provider issues
+for the run's GitHub identity.
 
 | Provider name in the pool | Harness | Key |
 |---|---|---|
@@ -12,6 +14,7 @@ falls through to the next one.
 | `gpt` (aliases `openai`, `pi`, `chatgpt`) | [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) `pi --mode json` | OpenAI API key (works with ChatGPT subscription API credits and purchased balances) |
 | `codex` | [OpenAI Codex CLI](https://www.npmjs.com/package/@openai/codex) `codex exec` | OpenAI API key (purchased API balance only; orgs enrolled in ChatGPT subscription API credits are blocked from Codex by OpenAI) |
 | `gemini` (aliases `google`, `antigravity`, `agy`) | [Antigravity CLI](https://antigravity.google/docs/cli/reference/) `agy -p` | Gemini API key |
+| `openrouter` | [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) `pi --mode json` | OpenRouter API key |
 | anything else, e.g. `provider2` | `providers/provider2.sh`, which you write ([below](#adding-a-provider)) | its own |
 
 ## How it works
@@ -91,6 +94,11 @@ nothing it downloads. Each attempt runs in its own container:
   none of the credentials the runner holds for the job (the cache
   service's included). A failure or a hostile change in one attempt can't
   reach the keys of another.
+- **Short-lived credentials stay short.** For a
+  [federated entry](#short-lived-credentials), what can request GitHub ID
+  tokens stays with `run.sh` too. The container receives only that
+  provider's credential, which expires by itself. Each one is masked and
+  withheld like a key, including those that replace it during the attempt.
 - **A fresh start.** Every attempt gets a new container from the image built
   for the run and a new copy of the checkout. The CLIs and the action itself
   are mounted read-only, so nothing one attempt changes survives into the
@@ -241,6 +249,8 @@ post one comment for each.
 - **Isolation** is that of the maintenance run: the agent job has the pool
   and a read-only token, and the job that posts has no keys. What the agent
   changes is discarded.
+- **Short-lived credentials** work here too: the run has the identity of
+  `ai-review.yml` on the default branch, whichever pull request it reviews.
 - **Setup**: the secret `AI_KEY_POOL` and `ai-review.yml` on the default
   branch, from which GitHub runs it. `AI_MAINTENANCE_PROMPT` and
   `AI_MAINTENANCE_TOKEN` are not used.
@@ -302,7 +312,7 @@ feedback. The review itself is, if `AI_MAINTENANCE_TRUSTED_BOTS` lists
   effort (`"claude-opus-5-5 high"`; see [Model and effort](#model-and-effort)).
   `base_url` points the
   CLI at a gateway or compatible endpoint (`ANTHROPIC_BASE_URL`, Pi's
-  `models.json` for `gpt`, `OPENAI_BASE_URL` for `codex`, or
+  `models.json` for `gpt` and `openrouter`, `OPENAI_BASE_URL` for `codex`, or
   `GOOGLE_GEMINI_BASE_URL`). Adapters receive any
   other option too.
 - Credentials in options are treated like keys: masked, withheld from what
@@ -337,6 +347,69 @@ feedback. The review itself is, if `AI_MAINTENANCE_TRUSTED_BOTS` lists
   so the pool can name providers before their adapters exist.
 - A plain object (`{"claude": [...], "gpt": [...]}`) also works and keeps
   its written order.
+
+### Short-lived credentials
+
+`claude`, `gpt`, `gemini` and `openrouter` can do without stored keys. An
+entry with `federation` instead of `keys` says how to exchange the job's
+[GitHub ID token](https://docs.github.com/en/actions/concepts/security/openid-connect)
+for a credential that expires within minutes or hours (workload identity
+federation):
+
+```json
+[
+  {"claude": {"federation": {"federation_rule_id": "fdrl_…", "organization_id": "…", "workspace_id": "wrkspc_…"},
+              "model": "claude-opus-5-5 high"}},
+  {"gpt": {"federation": {"identity_provider_id": "…", "service_account_id": "…"}}},
+  {"gemini": {"federation": {"workload_identity_provider": "projects/123/locations/global/workloadIdentityPools/github/providers/repo",
+                             "project": "my-project"}}},
+  {"openrouter": {"federation": {"federation_policy_id": "…"}, "model": "anthropic/claude-sonnet-5"}},
+  {"claude": ["sk-ant-…backup"]}
+]
+```
+
+These settings are identifiers, not secrets, but they go in `AI_KEY_POOL`
+with the rest. Entries with keys and entries with `federation` mix freely; a
+provider can have both, as two entries.
+
+| Provider | `federation` settings (optional ones in brackets) | Default `audience` | How it gets a credential |
+|---|---|---|---|
+| `claude` | `federation_rule_id`, `organization_id`, [`workspace_id`], [`service_account_id`] | `https://api.anthropic.com` | [Anthropic](https://platform.claude.com/docs/en/manage-claude/wif-providers/github-actions): Claude Code exchanges the ID token itself (RFC 7523 JWT bearer grant). `workspace_id` is required when the rule covers several workspaces. |
+| `gpt` | `identity_provider_id`, `service_account_id` | `https://api.openai.com/v1` | [OpenAI](https://developers.openai.com/api/docs/guides/workload-identity-federation/github-actions): token exchange (RFC 8693). |
+| `openrouter` | `federation_policy_id` | `https://openrouter.ai` | [OpenRouter](https://openrouter.ai/docs/guides/overview/auth/workload-identity-federation): token exchange (RFC 8693). The policy must act as a workspace key. |
+| `gemini` | `workload_identity_provider`, `project`, [`service_account`], [`location`, default `global`] | `https://iam.googleapis.com/` + the provider | Google Cloud: Application Default Credentials in the Antigravity CLI, which exchanges the ID token itself (RFC 8693) and uses the models of the Google Cloud project, not the Gemini API. With `service_account`, it acts as that account. |
+
+To set it up:
+
+1. At the provider, trust the issuer
+   `https://token.actions.githubusercontent.com` with the audience above, or
+   any other that you also set as `"audience"` in the entry.
+2. Restrict which tokens it accepts. Match the repository **and** the default
+   branch, as in the `sub` claim `repo:OWNER/REPO:ref:refs/heads/main`, which
+   both workflows have there. In a repository created (or renamed or
+   transferred) after July 15, 2026, or that has opted in, that claim
+   [includes IDs](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims):
+   `repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main`. `workflow_ref` can
+   narrow it to one workflow file. A rule for the repository alone would accept
+   a workflow that anyone with write access pushes to a branch.
+3. Give the identity only what inference needs, with a spending limit.
+4. Put the settings in `AI_KEY_POOL`. The jobs already have the permission
+   `id-token: write`, which lets them request ID tokens and nothing else.
+
+An attempt can take an hour, and these credentials don't last that long.
+GitHub's ID tokens expire after about five minutes; an OpenRouter token expires
+with the ID token, and an Anthropic one after at most twice the ID token's
+remaining life, whatever the federation rule's `token_lifetime_seconds` says.
+So the runner replaces the credential at half its life while the attempt runs,
+and the CLI reads the new one from a file. The lifetime the Anthropic Console
+fills in (600 seconds) and the API's default (3600) both work. Keep it at 600
+or more: a shorter one is untested, and can make Claude Code exchange an ID
+token again before the runner has replaced it, which Anthropic refuses.
+
+When a provider refuses the exchange, its reason is in the log and the next
+entry is tried. Anthropic gives the actual reason only in its Console's
+authentication history. A missing setting or permission stops the run instead.
+`codex` doesn't support `federation`; use `gpt` for OpenAI.
 
 ### Routing strategies
 
@@ -404,6 +477,7 @@ one effort level is taken to have run with the one asked for.
 |---|---|---|
 | `claude` | `--model` | `--effort` (low, medium, high, xhigh, max) |
 | `gpt` | `--provider openai --model` (omitted for Pi's default OpenAI model) | `--thinking`; Pi clamps unsupported levels to the model's capabilities and the adapter reports the level used |
+| `openrouter` | `--provider openrouter --model`, an OpenRouter ID with its vendor prefix (`openai/gpt-5.4`) | As for `gpt` |
 | `codex` | `-m` | `-c model_reasoning_effort=…`; `max` becomes `xhigh`, the highest Codex accepts |
 | `gemini` | `--model` (`agy models` lists the slugs) | `--effort`. Levels depend on the model (`gemini-3.1-pro` offers only low and high). `agy` rejects any other level before making a request, and the adapter then retries once with the nearest level the model offers. |
 
@@ -474,6 +548,12 @@ Optional settings in the adapter:
 - `PROVIDER_SECRET_OPTIONS`: the options that hold credentials under a
   name the run would not recognise (see [Key pool](#key-pool)), as
   space-separated dotted paths, e.g. `"auth.value"`.
+- `PROVIDER_FEDERATION`: the kind of [short-lived
+  credential](#short-lived-credentials) the provider takes, one of those in
+  [`federation.sh`](federation.sh), where another can be added. The
+  credential is then `KEY`, and is in the file `$AI_CREDENTIAL_FILE`.
+  The runner replaces the file before the credential expires, so the CLI
+  should read it again for later requests.
 - `PROVIDER_TRANSCRIPT`: the file in `$AI_ATTEMPT_DIR` holding the CLI's
   transcript, uploaded as `transcript.jsonl`. The uploaded logs hold only
   `attempt.log`, `install.log`, `final.md`, `error.txt` and that transcript.

@@ -19,6 +19,8 @@
 # patch artifact. Pushing, opening and commenting on pull requests happen
 # in a job that has write access but no keys and runs no agent, using the
 # action scripts from this workflow's own commit, never the pull request's.
+# A pool entry can hold federation settings in place of keys: the agent job
+# then exchanges GitHub's ID token for a short-lived credential.
 #
 # Portable: copy this file, .github/ai-maintenance-setup.sh and
 # .github/actions/ai-maintenance/ into another repository, set the secrets,
@@ -129,6 +131,9 @@ jobs:
     timeout-minutes: 180
     permissions:
       contents: read
+      # GitHub's ID token, for the pool's federated entries (README, Short-lived
+      # credentials). It gives no write access to the repository.
+      id-token: write
       pull-requests: read
     outputs:
       status: ${{ steps.agent.outputs.status }}

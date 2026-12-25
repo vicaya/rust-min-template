@@ -18,7 +18,11 @@ inputs:
     description: Use only this provider's entries of the key pool (a name or alias); empty uses the whole pool.
     default: ""
   key-pool:
-    description: 'JSON key pool, e.g. [{"claude":["k1","k2"]},{"gpt":["k3"]},{"gemini":["k4"]}]. Pass a secret.'
+    description: >-
+      JSON key pool, e.g. [{"claude":["k1","k2"]},{"gpt":["k3"]},{"gemini":["k4"]}].
+      Pass a secret. An entry with "federation" instead of keys gets a
+      short-lived credential for GitHub's ID token (README, Short-lived
+      credentials); the job then needs the permission id-token: write.
     required: true
   instructions:
     description: >-
@@ -79,7 +83,7 @@ inputs:
     description: "@anthropic-ai/claude-code version."
     default: 2.1.319
   pi-version:
-    description: "@earendil-works/pi-coding-agent version (provider gpt)."
+    description: "@earendil-works/pi-coding-agent version (providers gpt and openrouter)."
     default: 1.7.0
   codex-version:
     description: "@openai/codex version (provider codex)."

@@ -51,6 +51,9 @@
 #   AI_KEEP_RAW_STATE      true keeps the raw files (prompt, attempts, tools)
 #                          after the run, for debugging; by default only the
 #                          sanitized output is left
+#   ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN
+#                          set by GitHub in jobs with "id-token: write"; for
+#                          the pool's federated entries (federation.sh)
 #   AI_FAILURE_FILE        where to write, when the run fails, why it did
 #                          (Markdown, secrets withheld), for a public comment
 #   AI_EXTRA_PROTECTED_PATHS  optional whitespace-separated path prefixes
@@ -68,6 +71,8 @@ set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/actions/ai-maintenance/lib.sh
 . "$here/lib.sh"
+# shellcheck source=.github/actions/ai-maintenance/federation.sh
+. "$here/federation.sh"
 
 group() { if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "::group::$*"; else echo "== $*"; fi; }
 endgroup() { if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "::endgroup::"; fi; }
@@ -75,7 +80,7 @@ out() { [ -n "${GITHUB_OUTPUT:-}" ] && printf '%s=%s\n' "$1" "$2" >>"$GITHUB_OUT
 
 # --- configuration --------------------------------------------------------
 failure_file=${AI_FAILURE_FILE:-} failure='' state='' secrets_file='' attempts='' n=0
-image_tag='' image_built='' AI_LOG_COPY=''
+image_tag='' image_built='' AI_LOG_COPY='' refresher='' tokens_file=''
 if [ -n "$failure_file" ]; then
     mkdir -p "$(dirname "$failure_file")" && rm -f -- "$failure_file" || exit 2
     AI_LOG_COPY=$(mktemp) || exit 2
@@ -96,6 +101,7 @@ report_failure() {
             jq -r '{exhausted: "quota, rate limit, billing, overload or a rejected key",
                     failed: "error from the agent or its API", timeout: "over the time limit",
                     "install-failed": "its CLI could not be installed",
+                    "credential-failed": "no short-lived credential for GitHub'"'"'s ID token",
                     unsupported: "no adapter for this provider"} as $why
                 | "| \(input_line_number) | \(.provider) | #\(.key + 1) | "
                   + ([.model, .effort] | map(select(. != "")) | join(" ") | if . == "" then "default" else . end)
@@ -124,11 +130,19 @@ report_failure() {
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 finish() {
     local rc=$?
+    stop_refresh
     if [ -n "$failure_file" ]; then
         [ "$rc" -eq 0 ] || report_failure
         rm -f -- "$AI_LOG_COPY" "$AI_LOG_COPY.md"
     fi
     [ -z "$state" ] || cleanup
+}
+# Stops replacing the attempt's credential (start_refresh).
+stop_refresh() {
+    [ -n "$refresher" ] || return 0
+    kill "$refresher" 2>/dev/null
+    wait "$refresher" 2>/dev/null
+    refresher=''
 }
 trap finish EXIT
 
@@ -149,7 +163,9 @@ instructions=${AI_INSTRUCTIONS:-}
 if [ -z "$instructions" ] && [ -n "${AI_INSTRUCTIONS_FILE:-}" ]; then
     instructions=$(cat "$AI_INSTRUCTIONS_FILE") || exit 2
 fi
-unset AI_KEY_POOL AI_INSTRUCTIONS GH_TOKEN GITHUB_TOKEN
+# What can request ID tokens stays in this shell: no command inherits it.
+ai_fed_request_url=${ACTIONS_ID_TOKEN_REQUEST_URL:-} ai_fed_request_token=${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}
+unset AI_KEY_POOL AI_INSTRUCTIONS GH_TOKEN GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
 
 [ -n "$pool_raw" ] || { ai_log "AI_KEY_POOL is empty: set the repository secret"; exit 2; }
 setup_script=${AI_SANDBOX_SETUP:-}
@@ -185,6 +201,31 @@ adapter_var() (
     . "$1" >/dev/null 2>&1 || exit 1
     printf '%s' "${!2:-}"
 )
+
+# The federated entries the run may use: their settings, checked now, are
+# replaced by the complete ones. A mistake there is the configuration's,
+# whatever other keys could still do.
+AI_SCRUB_REGEX=''
+while IFS=$'\t' read -r i p; do
+    [ -n "$i" ] || continue
+    p=$(ai_canonical_provider "$p")
+    [ -z "$only" ] || [ "$p" = "$only" ] || continue
+    [ -f "$providers_dir/$p.sh" ] || continue
+    kind=$(adapter_var "$providers_dir/$p.sh" PROVIDER_FEDERATION) || { ai_log "the adapter for provider '$p' could not be read"; exit 2; }
+    [ -n "$kind" ] || { ai_log "pool entry $((i + 1)): provider '$p' does not support \"federation\"; use \"keys\""; exit 2; }
+    if [ -z "$ai_fed_request_url" ] || [ -z "$ai_fed_request_token" ]; then
+        ai_log "pool entry $((i + 1)) ($p) needs a GitHub ID token: give the job the permission \"id-token: write\""
+        exit 2
+    fi
+    config=$(ai_fed_config "$kind" "$(jq -c --argjson i "$i" '.[$i].federation' <<<"$pool")" 2>&1) ||
+        { ai_log "pool entry $((i + 1)) ($p), \"federation\": ${config#"[ai-maintenance] "}"; exit 2; }
+    pool=$(jq -c --argjson i "$i" --argjson c "$config" '.[$i].federation = $c' <<<"$pool") || exit 2
+    # These access tokens are made inside the attempt, by the CLI.
+    case "$kind" in
+        anthropic) export AI_SCRUB_REGEX="${AI_SCRUB_REGEX:+$AI_SCRUB_REGEX|}sk-ant-oat[A-Za-z0-9_-]{20,}" ;;
+        google) export AI_SCRUB_REGEX="${AI_SCRUB_REGEX:+$AI_SCRUB_REGEX|}ya29\.[A-Za-z0-9._-]{20,}" ;;
+    esac
+done < <(jq -r 'to_entries[] | select(.value | has("federation")) | [.key, .value.provider] | @tsv' <<<"$pool")
 
 # Withheld from everything published, and refused in a change: the keys
 # and the credentials in the entries' options (lib.sh, ai_option_secrets).
@@ -348,8 +389,8 @@ secrets_file=$state/secrets.json
 # shellcheck disable=SC2329 # invoked by finish, on exit
 cleanup() {
     [ -z "$image_built" ] || docker image rm -f "$image_tag" >/dev/null 2>&1
-    rm -f "$secrets_file"
-    rm -rf "$state"/attempt-*/in
+    rm -f "$secrets_file" "$tokens_file"
+    rm -rf "$state"/attempt-*/in "$state"/attempt-*/credential
     [ "${AI_KEEP_RAW_STATE:-}" != true ] || return 0
     local p
     for p in "$state"/* "$state"/.[!.]*; do
@@ -360,6 +401,23 @@ cleanup() {
     done
 }
 (umask 077 && printf '%s' "$secrets" >"$secrets_file") || exit 2
+# Every short-lived token of the run, one per line (federation.sh).
+tokens_file=$state/tokens
+(umask 077 && : >"$tokens_file") || exit 2
+# withhold_tokens: from now on those tokens are withheld like the keys, and
+# masked by the runner (which must not have its commands suspended).
+withhold_tokens() {
+    local tokens forms
+    [ -s "$tokens_file" ] || return 0
+    { tokens=$(jq -Rnc '[inputs | select(length > 0)] | unique' "$tokens_file") && ai_string_array "$tokens" &&
+        forms=$(ai_json_forms "$tokens") && ai_string_array "$forms" &&
+        keys=$(printf '%s\n%s\n%s\n' "$keys" "$tokens" "$forms" | jq -cs 'add | unique') &&
+        secrets=$(printf '%s\n%s\n' "$secrets" "$keys" | jq -cs 'add | unique') &&
+        ai_string_array "$keys" && ai_string_array "$secrets" &&
+        (umask 077 && printf '%s' "$secrets" >"$secrets_file"); } ||
+        { ai_log "could not list the short-lived tokens to withhold"; out status failed; exit 1; }
+    [ "${GITHUB_ACTIONS:-}" != true ] || sed 's/^/::add-mask::/' "$tokens_file"
+}
 # One tools directory per provider, created by this run.
 tools_root=$state/tools
 mkdir -p "$tools_root" || exit 2
@@ -510,6 +568,53 @@ install_cli() {
     return "$rc"
 }
 
+# --- short-lived credentials ------------------------------------------------
+# place_credential DIR: $ai_fed_token, in DIR/token, replaced in one step
+# (the attempt sees the directory, read-only).
+place_credential() {
+    (umask 077 && printf '%s' "$ai_fed_token" >"$1/.token") && own "$1/.token" && mv -f "$1/.token" "$1/token"
+}
+# start_refresh KIND CONFIG DIR EXPIRES: replaces the credential in DIR, in
+# the background, until stop_refresh. The runner cannot be told to mask a
+# token meanwhile (commands are suspended): see mask_tokens.
+start_refresh() {
+    (
+        nap='' after=$(ai_fed_refresh_after "$4")
+        trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+        while kill -0 $$ 2>/dev/null; do
+            sleep "$after" >/dev/null 2>&1 &
+            nap=$!
+            wait "$nap"
+            if ai_fed_mint "$1" "$2" "$tokens_file" && place_credential "$3"; then
+                after=$(ai_fed_refresh_after "$ai_fed_expires")
+            else
+                ai_log "could not refresh the $1 credential, trying again: $ai_fed_error"
+                [ "$after" -le 15 ] || after=15
+            fi
+        done
+    ) &
+    refresher=$!
+}
+# mask_tokens: copies its input, line by line, without the short-lived
+# tokens issued so far.
+# shellcheck disable=SC2329 # invoked through "show"
+mask_tokens() {
+    local line t part=''
+    local -a tokens=()
+    while IFS= read -r line || [ -n "$line" ]; do
+        # Those added since the last line; one half written is not in use yet.
+        while IFS= read -r t <&3; do tokens+=("$part$t") part=''; done
+        part+=$t
+        for t in "${tokens[@]}"; do
+            [ "${#line}" -lt "${#t}" ] || line=${line//"$t"/***}
+        done
+        if [ -n "$AI_SCRUB_REGEX" ]; then
+            while [[ $line =~ $AI_SCRUB_REGEX ]]; do line=${line//"${BASH_REMATCH[0]}"/***}; done
+        fi
+        printf '%s\n' "$line"
+    done 3<"$tokens_file"
+}
+
 # --- attempts -------------------------------------------------------------
 n=0 winner='' winner_model='' winner_effort='' winner_dir=''
 # Attempt logs the runner failed to write (tee failed): not published.
@@ -532,6 +637,8 @@ while IFS=$'\t' read -r entry keyidx provider; do
         continue
     fi
     options=$(ai_options "$pool" "$entry")
+    federation=$(jq -c --argjson e "$entry" '.[$e].federation // empty' <<<"$pool")
+    [ -z "$federation" ] || label="${provider}[federated]"
     pair=$(ai_parse_model_spec "$(ai_model "$models" "$options" "$adapter_name")") || exit 2
     model=${pair%%$'\t'*} effort=${pair#*$'\t'}
     dir=$state/attempt-$n
@@ -539,6 +646,8 @@ while IFS=$'\t' read -r entry keyidx provider; do
     # The entry's options (a gateway URL with credentials, a custom
     # adapter's token) reach the attempt in an owner-only file, mounted
     # read-only, never as an argument; it is removed once the attempt ends.
+    # A federated entry's settings are among them; they hold no secret.
+    [ -z "$federation" ] || options=$(jq -c --argjson f "$federation" '. + {federation: $f}' <<<"$options") || exit 2
     { (umask 077 && mkdir "$dir/in" && printf '%s' "$options" >"$dir/in/options.json") && own "$dir/in"; } || exit 2
 
     # The adapter's transcript, uploaded under a fixed name.
@@ -564,13 +673,34 @@ while IFS=$'\t' read -r entry keyidx provider; do
         break
     fi
 
+    # The attempt's credential: a key of the pool, or one made for it now.
+    credential_args=() show=(cat)
+    if [ -z "$federation" ]; then
+        attempt_key=$(ai_key "$pool" "$entry" "$keyidx")
+    else
+        kind=$(adapter_var "$adapter" PROVIDER_FEDERATION)
+        if ! { ai_fed_mint "$kind" "$federation" "$tokens_file" &&
+            (umask 077 && mkdir "$dir/credential") && own "$dir/credential" && place_credential "$dir/credential"; }; then
+            withhold_tokens
+            printf '%s\n' "$ai_fed_error" >"$dir/attempt.log"
+            ai_log "attempt $n: $label got no credential: ${ai_fed_error:-it could not be written}; trying the next entry"
+            record "$provider" "$entry" "$keyidx" "$model" "$effort" "" credential-failed
+            rm -rf "$dir/tree" "$dir/in" "$dir/credential"
+            continue
+        fi
+        withhold_tokens
+        attempt_key=$ai_fed_token show=(mask_tokens)
+        credential_args=(-e "AI_CREDENTIAL_FILE=$dir/credential/token" -v "$dir/credential:$dir/credential:ro")
+        start_refresh "$kind" "$federation" "$dir/credential" "$ai_fed_expires"
+    fi
+
     group "attempt $n: $label${model:+ model $model}${effort:+ effort $effort}"
     cname=ai-maintenance-${GITHUB_RUN_ID:-local}-$$-$n
     container_args "$cname" "$dir/tree/$subdir"
     docker_args+=(-e AI_ATTEMPT_KEY -e "AI_ATTEMPT_DIR=$dir/out" -e "AI_TOOLS_DIR=$tools"
         -e "HOME=$dir/out/home" -v "$dir/tree:$dir/tree" -v "$dir/out:$dir/out"
         -v "$tools:$tools:ro" -v "$prompt_dir:$prompt_dir:ro" -v "$dir/in:$dir/in:ro"
-        "${providers_args[@]}" "${node_args[@]}" "$image_tag"
+        "${credential_args[@]}" "${providers_args[@]}" "${node_args[@]}" "$image_tag"
         bash "$here/attempt.sh" "$adapter" "$prompt" "$model" "$dir/in/options.json" "$effort")
     # The key reaches docker through its environment, never its arguments.
     # Both output streams go to the attempt log, a file of the runner, and
@@ -578,13 +708,13 @@ while IFS=$'\t' read -r entry keyidx provider; do
     # instructions, not at all.
     if [ "$private" = true ]; then
         echo "(agent output not shown: the instructions are private)"
-        AI_ATTEMPT_KEY=$(ai_key "$pool" "$entry" "$keyidx") \
+        AI_ATTEMPT_KEY=$attempt_key \
             timeout --kill-after=30s "$attempt_timeout" docker "${docker_args[@]}" >"$dir/attempt.log" 2>&1
         rc=$?
     else
         suspend_commands
-        AI_ATTEMPT_KEY=$(ai_key "$pool" "$entry" "$keyidx") \
-            timeout --kill-after=30s "$attempt_timeout" docker "${docker_args[@]}" 2>&1 | tee "$dir/attempt.log"
+        AI_ATTEMPT_KEY=$attempt_key \
+            timeout --kill-after=30s "$attempt_timeout" docker "${docker_args[@]}" 2>&1 | tee "$dir/attempt.log" | "${show[@]}"
         st=("${PIPESTATUS[@]}")
         rc=${st[0]}
         # The provider's result stands; only its log is incomplete.
@@ -592,7 +722,10 @@ while IFS=$'\t' read -r entry keyidx provider; do
         resume_commands
     fi
     docker rm -f "$cname" >/dev/null 2>&1
-    rm -rf "$dir/in"
+    stop_refresh
+    withhold_tokens
+    attempt_key='' ai_fed_token='' ai_fed_id_token=''
+    rm -rf "$dir/in" "$dir/credential"
     endgroup
 
     # The effort the CLI ran with, when the adapter had to change it: an

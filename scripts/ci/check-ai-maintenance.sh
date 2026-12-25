@@ -5,8 +5,8 @@
 # 2. The action's offline self-test passes with 0 failures.
 # 3. ai-maintenance.yml and ai-review.yml, in .github/workflows/ and in
 #    template/.github/workflows/, satisfy the workflow
-#    isolation invariants (minimal permissions, key pool only in the
-#    read-only agent job with no cache, write jobs without keys or agent,
+#    isolation invariants (minimal permissions, key pool and ID tokens only
+#    in the read-only agent job with no cache, write jobs without keys or agent,
 #    persist-credentials: false on every checkout, action scripts loaded
 #    from the workflow's own commit, no ${{ }} interpolated into run:).
 set -euo pipefail
@@ -85,13 +85,13 @@ check_isolation() {
     # shellcheck disable=SC2016 # literal GitHub Actions expression
     if [ "$pool_count" -eq 1 ] &&
         grep -qF 'secrets.AI_KEY_POOL' <<<"$key_body" &&
-        ! grep -qF ': write' <<<"$key_body" &&
+        [ "$(grep -F ': write' <<<"$key_body")" = '      id-token: write' ] &&
         ! grep -qF 'AI_MAINTENANCE_TOKEN' <<<"$key_body" &&
         ! grep -qE 'rust-cache|actions/cache|cache:' <<<"$key_body" &&
         grep -qF 'container-setup-file: ${{ github.workspace }}/_ai-maintenance/.github/ai-maintenance-setup.sh' <<<"$key_body"; then
-        ok "$wf: only $key_job sees AI_KEY_POOL, has no write permission or cache, and uses the shared container setup"
+        ok "$wf: only $key_job sees AI_KEY_POOL, has no write permission but id-token or cache, and uses the shared container setup"
     else
-        fail "$wf: only $key_job sees AI_KEY_POOL, has no write permission or cache, and uses the shared container setup"
+        fail "$wf: only $key_job sees AI_KEY_POOL, has no write permission but id-token or cache, and uses the shared container setup"
     fi
 
     local write_clean=true
@@ -99,13 +99,14 @@ check_isolation() {
         [ "$name" != "$key_job" ] || continue
         body=$(job_body "$wf" "$name")
         if grep -qF 'AI_KEY_POOL' <<<"$body" ||
+            grep -qE '(id-token|permissions):.*write' <<<"$body" ||
             grep -qF 'AI_MAINTENANCE_PROMPT' <<<"$body" ||
             grep -qxE '[[:space:]]*(- )?uses: \./_ai-maintenance/\.github/actions/ai-maintenance' <<<"$body"; then
-            fail "$wf: $name never sees keys or runs the agent"
+            fail "$wf: $name never sees keys, requests ID tokens or runs the agent"
             write_clean=false
         fi
     done
-    [ "$write_clean" != true ] || ok "$wf: the other jobs never see keys or run the agent"
+    [ "$write_clean" != true ] || ok "$wf: the other jobs never see keys, request ID tokens or run the agent"
 
     local checkout_ok=true
     for name in "${jobs[@]}"; do
