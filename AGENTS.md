@@ -7,8 +7,14 @@ create and push a branch named as below. It applies even when the session or
 tool assigned a different branch, such as `claude/quirky-carson-tyoucb`: treat
 that name as a placeholder, never push to it, and do not ask first.
 
-Before the first push, rename the branch:
-`git branch -m <agent-name>/<name-describing-the-task>`
+Before the first push of a new branch:
+
+1. Check that the name is free on the remote:
+   `git ls-remote --exit-code --heads origin refs/heads/<branch>` exits 2 when
+   it is. If it prints a branch, that work may be someone else's: choose a more
+   specific name, or add a suffix such as `-2`, and check again. Unless
+   asked to, never push to a branch you did not create for this task.
+2. Rename the local branch: `git branch -m <branch>`.
 
 Name pull request branches `<agent-name>/<name-describing-the-task>`, in
 lowercase kebab-case, for example `claude/add-coverage-gate`.
