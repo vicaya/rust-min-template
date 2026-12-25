@@ -88,6 +88,7 @@ jobs:
           name: ai-review-request
           path: ${{ runner.temp }}/ai-review-request
       - id: agent
+        timeout-minutes: 165 # before the job's limit, so that it counts as a failure
         uses: ./_ai-maintenance/.github/actions/ai-maintenance
         with:
           task: review
@@ -128,6 +129,13 @@ jobs:
           mode: review
           pr: ${{ github.event.issue.number }}
           result-artifact: ai-review-result
+      # Why it failed (run.sh); there is none when the job never got that far.
+      - if: needs.review.outputs.status != 'reviewed'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: ai-review-result-failure
+          path: ${{ runner.temp }}/ai-review-failure
       - if: needs.review.outputs.status != 'reviewed'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -135,4 +143,14 @@ jobs:
           MODEL_KEY: ${{ needs.request.outputs.model-key }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "The \`$MODEL_KEY\` review did not complete; the [workflow run]($RUN_URL) says why (a model key must name a provider in the key pool). <!-- ai-maintenance -->"
+          {
+            echo "### The \`$MODEL_KEY\` review did not complete"
+            echo
+            cat "$RUNNER_TEMP/ai-review-failure/failure.md" 2>/dev/null ||
+              echo "The run stopped before the agent could start, or took too long."
+            echo
+            echo "The [workflow run]($RUN_URL) has the full logs. Comment \`/review $MODEL_KEY\` to try again."
+            echo
+            echo "<!-- ai-maintenance -->"
+          } >"$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"

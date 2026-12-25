@@ -51,6 +51,8 @@
 #   AI_KEEP_RAW_STATE      true keeps the raw files (prompt, attempts, tools)
 #                          after the run, for debugging; by default only the
 #                          sanitized output is left
+#   AI_FAILURE_FILE        where to write, when the run fails, why it did
+#                          (Markdown, secrets withheld), for a public comment
 #   AI_EXTRA_PROTECTED_PATHS  optional whitespace-separated path prefixes
 #                          refused in addition to .github/workflows/
 #   AI_PROVIDERS_DIR       adapter directory (default: providers/ next to this file)
@@ -72,6 +74,64 @@ endgroup() { if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "::endgroup::"; fi; 
 out() { [ -n "${GITHUB_OUTPUT:-}" ] && printf '%s=%s\n' "$1" "$2" >>"$GITHUB_OUTPUT"; return 0; }
 
 # --- configuration --------------------------------------------------------
+failure_file=${AI_FAILURE_FILE:-} failure='' state='' secrets_file='' attempts='' n=0
+image_tag='' image_built='' AI_LOG_COPY=''
+if [ -n "$failure_file" ]; then
+    mkdir -p "$(dirname "$failure_file")" && rm -f -- "$failure_file" || exit 2
+    AI_LOG_COPY=$(mktemp) || exit 2
+fi
+# Why the run failed, for people who see only the comment: the last message
+# of this script (or $failure instead, where that message is no help or
+# could quote a secret), the attempts, and the end of the last one's error
+# output. That comes from the scrubbed logs, shown as an indented code block, so
+# nothing in it is rendered.
+# shellcheck disable=SC2329 # invoked by the EXIT trap
+report_failure() {
+    local why=$failure src='' i f
+    [ -n "$why" ] || why=$(tail -n 1 "$AI_LOG_COPY")
+    {
+        printf '**Reason:** %s\n' "${why:-the run stopped before any attempt}"
+        if [ -n "$attempts" ] && [ -s "$attempts" ]; then
+            printf '\n| # | provider | key | model | result |\n|---|---|---|---|---|\n'
+            jq -r '{exhausted: "quota, rate limit, billing, overload or a rejected key",
+                    failed: "error from the agent or its API", timeout: "over the time limit",
+                    "install-failed": "its CLI could not be installed",
+                    unsupported: "no adapter for this provider"} as $why
+                | "| \(input_line_number) | \(.provider) | #\(.key + 1) | "
+                  + ([.model, .effort] | map(select(. != "")) | join(" ") | if . == "" then "default" else . end)
+                  + " | \(.result)" + (if $why[.result] then ": \($why[.result])" else "" end) + " |"' "$attempts"
+            if [ "$(tail -n 1 "$attempts" | jq -r .result)" != success ]; then
+                for ((i = n; i > 0 && ${#src} == 0; i--)); do
+                    for f in error.txt attempt.log install.log; do
+                        f=$state/logs/attempt-$i/$f
+                        if [ -f "$f" ] && grep -q '[^[:space:]]' "$f"; then src=$f; break; fi
+                    done
+                done
+            fi
+            if [ -n "$src" ]; then
+                printf '\nLast error output:\n\n'
+                sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$src" | tr -d '\000-\010\013-\037\177' | grep '[^[:space:]]' |
+                    tail -n 15 | tail -c 2000 | iconv -c -f UTF-8 -t UTF-8 | sed 's/^/    /'
+            fi
+        fi
+    } >"$AI_LOG_COPY.md"
+    if [ -n "$secrets_file" ] && [ -f "$secrets_file" ]; then
+        ai_scrub "$secrets_file" <"$AI_LOG_COPY.md" >"$failure_file" || rm -f -- "$failure_file"
+    else
+        cat "$AI_LOG_COPY.md" >"$failure_file"
+    fi
+}
+# shellcheck disable=SC2329 # invoked by the EXIT trap
+finish() {
+    local rc=$?
+    if [ -n "$failure_file" ]; then
+        [ "$rc" -eq 0 ] || report_failure
+        rm -f -- "$AI_LOG_COPY" "$AI_LOG_COPY.md"
+    fi
+    [ -z "$state" ] || cleanup
+}
+trap finish EXIT
+
 task=${AI_TASK:-maintain}
 case "$task" in
     maintain) preamble=$here/preamble.md heading='Maintenance instructions' ;;
@@ -98,7 +158,12 @@ if [ -n "${AI_SANDBOX_SETUP_FILE:-}" ]; then
 fi
 [ -n "$instructions" ] || { ai_log "no maintenance instructions: set the instructions secret"; exit 2; }
 
-pool=$(ai_normalize_pool "$pool_raw") || exit 2
+pool=$(ai_normalize_pool "$pool_raw") || {
+    # The log says more; a malformed pool's provider names may be keys.
+    # shellcheck disable=SC2016 # Markdown code, not a command
+    failure='the secret `AI_KEY_POOL` is not a valid key pool'
+    exit 2
+}
 pool_raw=
 # The entries the run may use. The whole pool stays in $pool: every key in
 # it is withheld from what is published, whichever provider runs.
@@ -280,8 +345,7 @@ secrets_file=$state/secrets.json
 # the tools) is removed, write-protected files included. AI_KEEP_RAW_STATE
 # keeps that rest for debugging, but never the file listing every key nor
 # an attempt's pool options, which no diagnosis needs.
-image_tag='' image_built=''
-# shellcheck disable=SC2329 # invoked by the EXIT trap
+# shellcheck disable=SC2329 # invoked by finish, on exit
 cleanup() {
     [ -z "$image_built" ] || docker image rm -f "$image_tag" >/dev/null 2>&1
     rm -f "$secrets_file"
@@ -295,7 +359,6 @@ cleanup() {
         rm -rf "$p"
     done
 }
-trap cleanup EXIT
 (umask 077 && printf '%s' "$secrets" >"$secrets_file") || exit 2
 # One tools directory per provider, created by this run.
 tools_root=$state/tools

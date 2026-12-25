@@ -149,6 +149,7 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         AI_TASK: ${{ inputs.task }}
+        AI_FAILURE_FILE: ${{ inputs.task == 'review' && format('{0}/ai-review-failure/failure.md', runner.temp) || '' }}
         AI_PROVIDER: ${{ inputs.provider }}
         AI_KEY_POOL: ${{ inputs.key-pool }}
         AI_INSTRUCTIONS: ${{ inputs.instructions }}
@@ -173,6 +174,15 @@ runs:
       with:
         name: ${{ inputs.result-artifact }}
         path: ${{ steps.run.outputs.result-dir }}
+        retention-days: 7
+
+    # Why a review failed, for the job that comments on the pull request.
+    - if: always() && inputs.task == 'review' && steps.run.outcome == 'failure'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.result-artifact }}-failure
+        path: ${{ runner.temp }}/ai-review-failure/failure.md
+        if-no-files-found: ignore
         retention-days: 7
 
     - if: always() && steps.run.outputs.logs-dir != ''

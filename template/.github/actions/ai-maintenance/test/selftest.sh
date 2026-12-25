@@ -87,6 +87,7 @@ provider_run() {
                   echo untracked >new.txt; printf 'Committed\n' >"$final" ;;
         noop-*) printf 'Nothing to do\n' >"$final" ;;
         quota-*) echo dirty >>file.txt; echo junk >junk.txt; echo "Error: 429 You exceeded your current quota"; return 1 ;;
+        apierr-*) printf '\033[31m404 model not found for %s\033[0m\n' "$key" >"$AI_ATTEMPT_DIR/error.txt"; return 1 ;;
         boom-*) echo "segmentation fault"; return 1 ;;
         slow-*) sleep 30 ;;
         leak-*) echo "$key" >>file.txt; printf 'done\n' >"$final" ;;
@@ -1375,6 +1376,25 @@ check "run: without a configured review prompt, the default one is used" bash -c
     '[ "$1" = 0 ] && grep -qxF "$(head -n 1 "$2")" "$3"' _ "$rc" "$action/review-prompt.md" "$state/result/summary.md"
 run_case reviewempty '[{"claude":["symlink-1"]}]' AI_TASK=review
 eq "run: a review without a message fails" "1 failed" "$rc $(output status)"
+ff=$tmp/failure/failure.md
+run_case failapi '[{"claude":["quota-1","apierr-2"]},{"gpt":["ok-3"]}]' AI_TASK=review AI_PROVIDER=claude \
+    AI_MODELS='{"claude":"no-such-model high"}' AI_FAILURE_FILE="$ff"
+check "failure: names each attempt, its result and the API's message, without keys" bash -c \
+    '[ "$1" = 1 ] && grep -q "^\*\*Reason:\*\* no provider completed" "$2" &&
+     grep -q "| 1 | claude | #1 | no-such-model high | exhausted: quota" "$2" && grep -q "| failed: error from" "$2" &&
+     grep -q "^    404 model not found for \*\*\*$" "$2" && ! grep -q "apierr-2\|$(printf "\033")" "$2"' _ "$rc" "$ff"
+check "failure: the raw state is still cleaned up" bash -c '[ ! -e "$1/secrets.json" ]' _ "$state"
+for c in "|AI_KEY_POOL is empty" '[{"sk-secret-1":1}]|not a valid key pool' '[{"gpt":["ok-1"]}]|no provider .claude.'; do
+    run_case failconf "${c%%|*}" AI_TASK=review AI_PROVIDER=claude AI_FAILURE_FILE="$ff"
+    check "failure: a configuration error is explained: ${c#*|}" bash -c \
+        '[ "$1" = 2 ] && grep -q "^\*\*Reason:\*\* .*$3" "$2" && ! grep -q "sk-secret" "$2"' _ "$rc" "$ff" "${c#*|}"
+done
+run_case failmodels '[{"claude":["ok-1"]}]' AI_TASK=review AI_MODELS='{"claude":"m huge"}' AI_FAILURE_FILE="$ff"
+check "failure: a bad model setting is explained" contains "$ff" "write '<model> <effort>'"
+run_case failimage '[{"claude":["ok-1"]}]' AI_TASK=review AI_FAILURE_FILE="$ff" FAKE_DOCKER_BUILD_FAIL=1
+check "failure: a failed image build is explained" contains "$ff" "the sandbox image did not build"
+run_case failnone '[{"claude":["ok-1"]}]' AI_TASK=review AI_FAILURE_FILE="$ff"
+check "failure: a completed run reports none" bash -c '[ "$1" = 0 ] && [ ! -e "$2" ]' _ "$rc" "$ff"
 run_case badtask '[{"claude":["ok-1"]}]' AI_TASK=other
 eq "run: an unknown task is a configuration error" 2 "$rc"
 printf 'echo from-setup-file\n' >"$tmp/setup-file.sh"

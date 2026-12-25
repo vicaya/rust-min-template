@@ -77,7 +77,8 @@ fi
 key=${BASH_REMATCH[1]}
 
 pr=$(gh api "repos/$repo/pulls/$PR" --jq '{state, title, body, user: .user.login,
-    base: {ref: .base.ref, sha: .base.sha}, head: {ref: .head.ref, sha: .head.sha, repo: .head.repo.full_name}}')
+    base: {ref: .base.ref, sha: .base.sha}, head: {ref: .head.ref, sha: .head.sha, repo: .head.repo.full_name}}') ||
+    reject "No review: the pull request could not be read from GitHub's API. Ask again."
 [ "$(jq -r .state <<<"$pr")" = open ] || reject "No review: this pull request is not open."
 if [ "$(jq -r '.head.repo // ""' <<<"$pr")" != "$repo" ] && [ "${ALLOW_FORKS:-false}" != true ]; then
     # shellcheck disable=SC2016 # Markdown code, not a command

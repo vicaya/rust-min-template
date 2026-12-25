@@ -221,6 +221,12 @@ post one comment for each.
   are not passed to the agent. A 👀 reaction means the request was accepted.
   Asking for the same model again replaces a review still under way. Only
   new conversation comments count, not edits, reviews or inline comments.
+- **Errors** are reported in a comment on the pull request: the reason (an
+  empty or invalid `AI_KEY_POOL`, a model key the pool lacks, a bad model
+  setting, a sandbox image that did not build), each attempt with its
+  result, and the end of the last one's error output, such as the API's own
+  message, with keys withheld. A misconfigured trust setting shows only in
+  the workflow run, since no one can be verified as trusted then.
 - **The prompt** is the repository variable `AI_REVIEW_PROMPT`, else
   [`review-prompt.md`](review-prompt.md). The fixed rules in
   [`review-preamble.md`](review-preamble.md) and the pull request's title

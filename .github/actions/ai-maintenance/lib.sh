@@ -28,7 +28,11 @@ AI_ROUTING_STRATEGIES="ordered round-robin"
 # case-insensitively against the attempt's log when the attempt fails.
 AI_EXHAUSTED_REGEX='rate[ _-]?limit|too many requests|(^|[^0-9])429([^0-9]|$)|quota|resource[ _]exhausted|credit[ _]balance|billing|overloaded|(^|[^0-9])529([^0-9]|$)|(^|[^0-9])401([^0-9]|$)|unauthori[sz]ed|authentication[ _]error|invalid[ _-]?(x-)?api[ _-]?key|incorrect api key|api key not valid|api_key_invalid|permission[ _]denied|usage limit'
 
-ai_log() { printf '[ai-maintenance] %s\n' "$*" >&2; }
+# With AI_LOG_COPY set (run.sh), the messages also go to that file.
+ai_log() {
+    printf '[ai-maintenance] %s\n' "$*" >&2
+    [ -z "${AI_LOG_COPY:-}" ] || printf '%s\n' "$*" >>"$AI_LOG_COPY"
+}
 
 # ai_normalize_pool JSON -> prints the canonical pool
 #   [{"provider": "claude", "keys": ["k1", ...], "options": {...}}, ...]
