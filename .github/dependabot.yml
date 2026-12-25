@@ -1,10 +1,20 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    # The second directory holds the workflows that generated projects start
-    # with. Their actions are pinned, so they need updates here too.
+    # template/ holds the workflows and actions that generated projects start
+    # with. Theirs are pinned, so they need updates here too. "/" covers the
+    # workflows but not the local actions.
     directories:
       - /
+      - /.github/actions/ai-maintenance
+      - /.github/actions/ai-maintenance/*
       - /template/.github/workflows
+      - /template/.github/actions/ai-maintenance
+      - /template/.github/actions/ai-maintenance/*
+    # One pull request for all: CI requires the two copies of
+    # ai-maintenance to match.
+    groups:
+      actions:
+        patterns: ["*"]
     schedule:
       interval: weekly

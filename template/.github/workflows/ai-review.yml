@@ -39,7 +39,7 @@ jobs:
       model-key: ${{ steps.request.outputs.model-key }}
       head-sha: ${{ steps.request.outputs.head-sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ${{ env.ACTION_DIR }}
           sparse-checkout: .github/actions/ai-maintenance
@@ -72,18 +72,20 @@ jobs:
     outputs:
       status: ${{ steps.agent.outputs.status }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ${{ env.ACTION_DIR }}
+          # Cone mode (the default) also checks out the files directly in
+          # .github/, ai-maintenance-setup.sh among them.
           sparse-checkout: .github/actions/ai-maintenance
           persist-credentials: false
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: work
           ref: ${{ needs.request.outputs.head-sha }}
           fetch-depth: 0 # the base branch too, for the diff
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ai-review-request
           path: ${{ runner.temp }}/ai-review-request
@@ -118,7 +120,7 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ${{ env.ACTION_DIR }}
           sparse-checkout: .github/actions/ai-maintenance
@@ -132,7 +134,7 @@ jobs:
       # Why it failed (run.sh); there is none when the job never got that far.
       - if: needs.review.outputs.status != 'reviewed'
         continue-on-error: true
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ai-review-result-failure
           path: ${{ runner.temp }}/ai-review-failure
